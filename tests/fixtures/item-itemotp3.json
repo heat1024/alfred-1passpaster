@@ -1,0 +1,1 @@
+{"vault": {"id": "V1", "name": "Employee"}, "category": "LOGIN", "id": "itemotp3", "title": "Two OTP", "fields": [{"id": "otpA", "type": "OTP", "label": "otp A", "value": "otpauth://totp/a?secret=DUMMYOTPA"}, {"id": "otpB", "type": "OTP", "label": "otp B", "value": "otpauth://totp/b?secret=DUMMYOTPB"}]}

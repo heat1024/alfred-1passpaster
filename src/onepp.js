@@ -1,0 +1,719 @@
+ObjC.import('Foundation');
+ObjC.import('AppKit');
+
+const ENV = ObjC.deepUnwrap($.NSProcessInfo.processInfo.environment);
+const HOME = ENV.HOME;
+const CACHE_DIR = conf('alfred_workflow_cache', `${HOME}/Library/Caches/1PassPaster`);
+const DATA_DIR = conf('alfred_workflow_data', `${HOME}/Library/Application Support/1PassPaster`);
+const ITEMS_FILE = `${CACHE_DIR}/items.json`;
+const RECENT_FILE = `${DATA_DIR}/recent.json`;
+const CORE_ICONS = '/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/';
+const ALFRED_ID = 'com.runningwithcrayons.Alfred';
+const STRING_TYPE = 'public.utf8-plain-text';
+const MARKER_TYPES = ['org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'];
+const TAB = {tab: true};
+const MAX_RESULTS = 50;
+const MAX_RECENT = 10;
+const CHOICE_WAIT = 60;
+// additional_information is the username for these categories; for notes it can be note text.
+const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
+const PURPOSE_LABELS = {USERNAME: 'ユーザー名', PASSWORD: 'パスワード', NOTES: 'メモ'};
+const SPEC_LABELS = {password: 'パスワード', username: 'ユーザー名', otp: 'ワンタイムパスワード'};
+const VERBS = {paste: '貼り付け', copy: 'コピー', type: 'キー入力', combo: 'パスワードとして使用', 'combo-type': 'パスワードとして使用'};
+const TYPE_LABELS = {
+  CONCEALED: '秘匿フィールド', OTP: 'ワンタイムパスワード', STRING: 'テキスト', EMAIL: 'メール',
+  URL: 'URL', PHONE: '電話番号', DATE: '日付', MONTH_YEAR: '年月', MENU: '選択肢', SSHKEY: 'SSH 鍵',
+  CREDIT_CARD_NUMBER: 'カード番号', CREDIT_CARD_TYPE: 'カード種別',
+};
+const fm = $.NSFileManager.defaultManager;
+
+class UserError extends Error {}
+
+function run(argv) {
+  const [cmd, arg] = argv;
+  try {
+    switch (cmd) {
+      case 'search': return search(arg || '');
+      case 'fields': return fields(conf('pp_ref', ''));
+      case 'action': return action(arg || '');
+      case 'refresh': return refresh(arg === '--if-authorized');
+      case 'clear': return clearLater(argv[1], argv[2]);
+      case 'choices': return choices(conf('pp_choose', ''));
+      case 'pick': return pickChoice(arg || '');
+      default: return `unknown command: ${cmd}`;
+    }
+  } catch (e) {
+    const message = e instanceof UserError ? e.message : `1PassPaster: ${e.message}`;
+    if (!['search', 'fields', 'choices'].includes(cmd)) return message;
+    return alfred([{title: message, subtitle: 'Alfred のワークフローデバッガで詳細を確認できます', valid: false,
+      icon: {path: CORE_ICONS + 'AlertStopIcon.icns'}}]);
+  }
+}
+
+function conf(name, fallback) {
+  const v = ENV[name];
+  return v === undefined || v === '' ? fallback : v;
+}
+
+function confNumber(name, fallback) {
+  const n = Number(conf(name, ''));
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function clearSeconds() { return confNumber('clear_seconds', 30); }
+function restoreDelay() { return confNumber('restore_delay', 0.5); }
+
+// ---- 1Password CLI ----
+
+function opPath() {
+  const configured = conf('op_path', '');
+  const candidates = configured ? [configured] : ['/opt/homebrew/bin/op', '/usr/local/bin/op'];
+  const found = candidates.find(p => fm.isExecutableFileAtPath($(p)));
+  if (!found) throw new UserError('op コマンドが見つかりません（brew install 1password-cli）');
+  return found;
+}
+
+function op(args, raw) {
+  const task = $.NSTask.alloc.init;
+  const out = $.NSPipe.pipe;
+  const err = $.NSPipe.pipe;
+  task.setExecutableURL($.NSURL.fileURLWithPath($(opPath())));
+  task.setArguments($(raw ? args : args.concat(['--format', 'json'])));
+  task.setStandardInput($.NSFileHandle.fileHandleWithNullDevice);
+  task.setStandardOutput(out);
+  task.setStandardError(err);
+  if (!task.launchAndReturnError(null)) throw new UserError('op を起動できませんでした');
+  const stdout = out.fileHandleForReading.readDataToEndOfFile;
+  const stderr = err.fileHandleForReading.readDataToEndOfFile;
+  task.waitUntilExit;
+  if (Number(task.terminationStatus) !== 0) throw new UserError(opError(utf8(stderr)));
+  const text = utf8(stdout);
+  return raw ? text.trim() : JSON.parse(text);
+}
+
+function utf8(data) {
+  return $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js || '';
+}
+
+function opError(stderr) {
+  const lines = stderr.split('\n')
+    .map(l => l.replace(/^\[ERROR\]\s+\S+\s+\S+\s+/, '').trim())
+    .filter(Boolean);
+  return `1Password: ${lines.pop() || 'op がエラーで終了しました'}`;
+}
+
+function getItem(ref, reveal) {
+  const [account, vault, id] = splitRef(ref);
+  return op(['item', 'get', id, '--vault', vault, '--account', account].concat(reveal ? ['--reveal'] : []));
+}
+
+function splitRef(ref) {
+  const parts = String(ref || '').split(':');
+  if (parts.length !== 3 || parts.some(p => !p)) throw new UserError('アイテムが指定されていません');
+  return parts;
+}
+
+// ---- item list cache (titles and other non-secret metadata only) ----
+
+function refresh(onlyIfAuthorized) {
+  if (onlyIfAuthorized) {
+    try { op(['whoami']); } catch (e) { return ''; }
+  }
+  const accounts = op(['account', 'list']);
+  const items = [];
+  for (const account of accounts) {
+    const label = String(account.url || '').split('.')[0];
+    for (const it of op(['item', 'list', '--account', account.account_uuid])) {
+      items.push({
+        a: account.account_uuid,
+        al: label,
+        v: it.vault.id,
+        vn: it.vault.name || '',
+        i: it.id,
+        t: it.title || '',
+        c: it.category || '',
+        u: INFO_CATEGORIES.includes(it.category) ? (it.additional_information || '') : '',
+        h: primaryUrl(it.urls),
+        tg: (it.tags || []).join(' '),
+      });
+    }
+  }
+  writePrivateJson(ITEMS_FILE, {updated: Date.now(), accounts: accounts.length, items});
+  return `${items.length} 件のアイテム名を取得しました`;
+}
+
+function primaryUrl(urls) {
+  if (!urls || !urls.length) return '';
+  return (urls.find(u => u.primary) || urls[0]).href || '';
+}
+
+function loadItems() {
+  const cache = readJson(ITEMS_FILE);
+  return cache && Array.isArray(cache.items) ? cache : null;
+}
+
+function isStale(cache) {
+  return !cache || Date.now() - cache.updated > confNumber('cache_hours', 12) * 3600 * 1000;
+}
+
+function loadRecent() {
+  const recent = readJson(RECENT_FILE);
+  return Array.isArray(recent) ? recent : [];
+}
+
+function touchRecent(ref) {
+  writePrivateJson(RECENT_FILE, [ref].concat(loadRecent().filter(r => r !== ref)).slice(0, MAX_RECENT));
+}
+
+function readJson(path) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError($(path), $.NSUTF8StringEncoding, null);
+  if (s.isNil()) return null;
+  try { return JSON.parse(s.js); } catch (e) { return null; }
+}
+
+function writePrivateJson(path, value) {
+  const dir = path.replace(/\/[^/]*$/, '');
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $({NSFilePosixPermissions: 0o700}), null);
+  fm.setAttributesOfItemAtPathError($({NSFilePosixPermissions: 0o700}), $(dir), null);
+  if (!$(JSON.stringify(value)).writeToFileAtomicallyEncodingError($(path), true, $.NSUTF8StringEncoding, null)) {
+    throw new Error(`cannot write ${path}`);
+  }
+  fm.setAttributesOfItemAtPathError($({NSFilePosixPermissions: 0o600}), $(path), null);
+}
+
+// ---- Script Filter: item search ----
+
+function search(query) {
+  const cache = loadItems();
+  if (!cache) return alfred([refreshResult(null)]);
+  const recent = loadRecent();
+  const multi = cache.accounts > 1;
+  const words = norm(query).split(/\s+/).filter(Boolean);
+  if (!words.length) {
+    const byRef = new Map(cache.items.map(e => [refOf(e), e]));
+    const results = recent.map(r => byRef.get(r)).filter(Boolean).map(e => itemResult(e, multi));
+    return alfred(results.concat([refreshResult(cache)]));
+  }
+  const recentRank = new Map(recent.map((r, n) => [r, n]));
+  const scored = [];
+  for (const e of cache.items) {
+    const s = score(e, words);
+    if (s === null) continue;
+    const rank = recentRank.has(refOf(e)) ? recentRank.get(refOf(e)) : MAX_RECENT;
+    scored.push([s, rank, e]);
+  }
+  scored.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2].t.localeCompare(y[2].t));
+  const results = scored.slice(0, MAX_RESULTS).map(([, , e]) => itemResult(e, multi));
+  return alfred(results.length ? results : [notFoundResult(query, cache)]);
+}
+
+function norm(s) {
+  return String(s || '').normalize('NFKC').toLowerCase();
+}
+
+// Every word must appear somewhere; matches near the start of the title rank first.
+function score(e, words) {
+  const title = norm(e.t);
+  const rest = norm([e.u, e.h, e.vn, e.al, e.tg].join(' '));
+  let total = 0;
+  for (const w of words) {
+    if (title.startsWith(w)) continue;
+    const at = title.indexOf(w);
+    if (at > 0) {
+      total += /[\s\-_.\/@:()（）]/.test(title[at - 1]) ? 1 : 2;
+    } else if (rest.includes(w)) {
+      total += 3;
+    } else {
+      return null;
+    }
+  }
+  return total;
+}
+
+function refOf(e) {
+  return `${e.a}:${e.v}:${e.i}`;
+}
+
+function itemResult(e, multi) {
+  const ref = refOf(e);
+  const vars = (act, field) => ({pp_act: act, pp_field: field, pp_title: e.t});
+  const mod = (subtitle, act, field) => ({valid: true, arg: ref, subtitle, variables: vars(act, field)});
+  return {
+    uid: ref,
+    title: e.t,
+    subtitle: [multi ? `${e.al} / ${e.vn}` : e.vn, e.u, hostOf(e.h)].filter(Boolean).join('  ·  '),
+    arg: ref,
+    autocomplete: e.t,
+    icon: {path: categoryIcon(e.c)},
+    text: {copy: e.t, largetype: e.t},
+    variables: vars('paste', 'password'),
+    mods: {
+      cmd: mod(`⌘↩ パスワードをコピー（${clearSeconds()} 秒後に消去）`, 'copy', 'password'),
+      alt: mod('⌥↩ パスワードをキー入力（貼り付けできない画面用）', 'type', 'password'),
+      ctrl: mod('⌃↩ ワンタイムパスワードを貼り付け', 'paste', 'otp'),
+      fn: mod('fn↩ ユーザー名 ⇥ パスワードを貼り付け', 'combo', ''),
+      shift: mod('⇧↩ フィールドを選んで貼り付け', 'fields', ''),
+    },
+  };
+}
+
+function hostOf(url) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^\/?#:]+)/i.exec(url || '');
+  return m ? m[1] : String(url || '').split('/')[0];
+}
+
+function categoryIcon(category) {
+  const icons = {PASSWORD: 'LockedIcon.icns', SECURE_NOTE: 'GenericDocumentIcon.icns',
+    SSH_KEY: 'FileVaultIcon.icns', API_CREDENTIAL: 'FileVaultIcon.icns'};
+  return icons[category] ? CORE_ICONS + icons[category] : 'icon.png';
+}
+
+function refreshResult(cache) {
+  return {
+    title: cache ? 'アイテム一覧を更新' : 'アイテム一覧を作成',
+    subtitle: cache
+      ? `${cache.items.length} 件  ·  ${ago(cache.updated)}に取得  ·  ↩ で op から取り直します`
+      : '↩ op からアイテム名を取得します（Touch ID）。パスワードは保存しません',
+    arg: '',
+    icon: {path: CORE_ICONS + 'Sync.icns'},
+    variables: {pp_act: 'refresh', pp_field: '', pp_title: ''},
+    mods: {shift: {valid: false}},
+  };
+}
+
+function notFoundResult(query, cache) {
+  return Object.assign(refreshResult(cache), {
+    title: `「${query}」に一致するアイテムはありません`,
+    subtitle: `↩ アイテム一覧を更新します（${cache.items.length} 件  ·  ${ago(cache.updated)}に取得）`,
+  });
+}
+
+function ago(ms) {
+  const min = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (min < 60) return `${min} 分前`;
+  if (min < 60 * 24) return `${Math.round(min / 60)} 時間前`;
+  return `${Math.round(min / 1440)} 日前`;
+}
+
+function alfred(items) {
+  return JSON.stringify({items});
+}
+
+// ---- Script Filter: fields of one item (values are never output) ----
+
+function fields(ref) {
+  const item = getItem(ref, false);
+  const title = item.title || conf('pp_title', '');
+  const list = item.fields || [];
+  const vars = (act, field) => ({pp_act: act, pp_field: field, pp_title: title});
+  const results = [];
+  if (findUsername(list) && findPassword(list)) {
+    results.push({
+      title: 'ユーザー名 ⇥ パスワード',
+      subtitle: '↩ 貼り付け  ·  ⌥↩ キー入力',
+      arg: ref,
+      match: 'username password ユーザー名 パスワード',
+      icon: {path: 'icon.png'},
+      variables: vars('combo', ''),
+      mods: {
+        alt: {valid: true, arg: ref, subtitle: '⌥↩ ユーザー名 ⇥ パスワードをキー入力', variables: vars('combo-type', '')},
+        cmd: {valid: false, subtitle: 'この項目はコピーできません'},
+      },
+    });
+  }
+  const rank = f => isUsername(f) ? 0 : f.purpose === 'PASSWORD' ? 1 : f.type === 'OTP' ? 2 : f.type === 'CONCEALED' ? 3 : 4;
+  for (const f of sortBy(list.filter(usable), rank)) {
+    results.push(fieldResult(ref, label(f), describe(f), fieldIcon(f), JSON.stringify({s: sectionId(f), id: f.id}), vars));
+  }
+  (item.urls || []).forEach((u, n) => {
+    if (u.href) results.push(fieldResult(ref, u.label || 'URL', u.href, CORE_ICONS + 'GenericURLIcon.icns', JSON.stringify({url: n}), vars));
+  });
+  return alfred(results.length ? results : [{title: '貼り付けられるフィールドがありません', valid: false}]);
+}
+
+function fieldResult(ref, title, subtitle, icon, spec, vars) {
+  return {
+    title,
+    subtitle,
+    arg: ref,
+    match: `${title} ${subtitle}`,
+    icon: {path: icon},
+    variables: vars('paste', spec),
+    mods: {
+      cmd: {valid: true, arg: ref, subtitle: `⌘↩ コピー（${clearSeconds()} 秒後に消去）`, variables: vars('copy', spec)},
+      alt: {valid: true, arg: ref, subtitle: '⌥↩ キー入力（貼り付けできない画面用）', variables: vars('type', spec)},
+    },
+  };
+}
+
+// Even without --reveal, op includes `value` only for fields that are not empty.
+function filled(f) {
+  return typeof f.value === 'string' && f.value !== '';
+}
+
+function usable(f) {
+  return filled(f) || f.type === 'OTP';
+}
+
+function sortBy(list, rank) {
+  return list.map((f, n) => [rank(f), n, f]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+}
+
+function isUsername(f) {
+  return f.purpose === 'USERNAME' || f.id === 'username';
+}
+
+function label(f) {
+  if (f.label && f.label !== f.id) return f.label;
+  if (isUsername(f)) return PURPOSE_LABELS.USERNAME;
+  return PURPOSE_LABELS[f.purpose] || f.label || f.id;
+}
+
+function describe(f) {
+  const section = f.section && f.section.label ? `${f.section.label}  ·  ` : '';
+  if (isUsername(f) || f.type === 'EMAIL' || f.type === 'URL') return section + f.value;
+  return section + kindLabel(f);
+}
+
+function kindLabel(f) {
+  if (isUsername(f)) return PURPOSE_LABELS.USERNAME;
+  if (f.purpose === 'NOTES') return PURPOSE_LABELS.NOTES;
+  return TYPE_LABELS[f.type] || f.type;
+}
+
+function fieldIcon(f) {
+  if (isUsername(f) || f.type === 'EMAIL') return CORE_ICONS + 'UserIcon.icns';
+  if (f.type === 'OTP') return CORE_ICONS + 'Clock.icns';
+  if (f.type === 'CONCEALED' || f.type === 'SSHKEY') return CORE_ICONS + 'LockedIcon.icns';
+  if (f.type === 'URL') return CORE_ICONS + 'GenericURLIcon.icns';
+  if (f.purpose === 'NOTES') return CORE_ICONS + 'GenericDocumentIcon.icns';
+  return CORE_ICONS + 'ToolbarInfo.icns';
+}
+
+function sectionId(f) {
+  return (f.section && f.section.id) || '';
+}
+
+function findPassword(list) {
+  const byPurpose = list.find(f => f.purpose === 'PASSWORD');
+  if (byPurpose) return filled(byPurpose) ? byPurpose : null;
+  const concealed = list.filter(f => f.type === 'CONCEALED' && filled(f));
+  return concealed.length === 1 ? concealed[0] : null;
+}
+
+function findUsername(list) {
+  return list.find(f => f.purpose === 'USERNAME') || list.find(f => f.id === 'username') || null;
+}
+
+// Kept as raw text: JSON parsing would drop the leading zero of a code like 012345.
+function otpCode(ref, item, f) {
+  if (typeof f.totp === 'string' && f.totp) return f.totp;
+  if ((item.fields || []).filter(x => x.type === 'OTP').length !== 1) return '';
+  const [account, vault, id] = splitRef(ref);
+  return op(['item', 'get', id, '--vault', vault, '--account', account, '--otp'], true);
+}
+
+function pick(item, spec, ref, verb) {
+  const list = item.fields || [];
+  let f;
+  if (spec === 'password') {
+    f = findPassword(list);
+    if (!f) return choose(item, ref, verb);
+  } else if (spec === 'username') {
+    f = findUsername(list);
+  } else if (spec === 'otp') {
+    f = list.find(x => x.type === 'OTP');
+  } else {
+    const s = JSON.parse(spec);
+    if (s.url !== undefined) return urlValue(item, s.url);
+    f = list.find(x => x.id === s.id && sectionId(x) === s.s);
+  }
+  if (!f) throw new UserError(`${SPEC_LABELS[spec] || 'フィールド'}が見つかりません。⇧↩ で選んでください`);
+  return fieldValue(item, ref, f);
+}
+
+function fieldValue(item, ref, f) {
+  let value = f.value;
+  if (f.type === 'OTP') value = otpCode(ref, item, f);
+  if (f.type === 'SSHKEY') value = sshPrivateKey(f);
+  if (typeof value !== 'string' || value === '') throw new UserError(`「${label(f)}」は空か、貼り付けできない形式です`);
+  return {label: label(f), value};
+}
+
+function sshPrivateKey(f) {
+  const openssh = f.ssh_formats && f.ssh_formats.openssh;
+  return openssh && typeof openssh.value === 'string' && openssh.value ? openssh.value : f.value;
+}
+
+function urlValue(item, n) {
+  const u = (item.urls || [])[n];
+  if (!u || !u.href) throw new UserError('URL が見つかりません');
+  return {label: u.label || 'URL', value: u.href};
+}
+
+// No single password field: ask instead of guessing from labels. Returns null when cancelled.
+function choose(item, ref, verb) {
+  const rank = f => f.type === 'CONCEALED' ? 0 : f.type === 'OTP' ? 1 : isUsername(f) ? 2 : 3;
+  const options = sortBy((item.fields || []).filter(usable), rank).map(f => ({
+    t: (f.section && f.section.label ? `${f.section.label} › ` : '') + label(f),
+    k: kindLabel(f), i: fieldIcon(f), get: () => fieldValue(item, ref, f),
+  }));
+  (item.urls || []).forEach((u, n) => {
+    if (u.href) options.push({t: u.label || 'URL', k: 'URL', i: CORE_ICONS + 'GenericURLIcon.icns', get: () => urlValue(item, n)});
+  });
+  if (!options.length) throw new UserError('貼り付けられるフィールドがありません');
+  const seen = {};
+  for (const o of options) {
+    seen[o.t] = (seen[o.t] || 0) + 1;
+    if (seen[o.t] > 1) o.t += ` (${seen[o.t]})`;
+  }
+  const index = askChoice(item.title || '', verb, options.map(({t, k, i}) => ({t, k, i})));
+  return index < 0 ? null : options[index].get();
+}
+
+// Asked in Alfred, not in a dialog: macOS does not let this script take focus from the frontmost app.
+// The item stays in this process, so op runs only once.
+function askChoice(title, verb, options) {
+  const wait = confNumber('choice_wait', CHOICE_WAIT);
+  removeStaleChoices(wait);
+  const nonce = $.NSUUID.UUID.UUIDString.js;
+  const file = choiceFile(nonce);
+  try {
+    runTrigger('choose', JSON.stringify({n: nonce, t: title, v: verb, o: options}));
+  } catch (e) {
+    throw new UserError(`フィールドの選択画面を開けませんでした（${e.message}）`);
+  }
+  for (let n = 0; n < wait * 10; n++) {
+    const picked = readJson(file);
+    if (picked) {
+      fm.removeItemAtPathError($(file), null);
+      return Number.isInteger(picked.i) && picked.i >= 0 && picked.i < options.length ? picked.i : -1;
+    }
+    delay(0.1);
+  }
+  return -1;
+}
+
+function choices(json) {
+  let c = null;
+  try { c = JSON.parse(json); } catch (e) {}
+  if (!c || !isNonce(c.n) || !Array.isArray(c.o)) throw new UserError('選択肢がありません');
+  return alfred(c.o.map((o, n) => ({
+    title: o.t,
+    subtitle: `${o.k}  ·  ↩ ${c.v}  ·  ${c.t}`,
+    arg: c.n,
+    match: `${o.t} ${o.k}`,
+    icon: {path: o.i},
+    variables: {pp_choice: String(n)},
+  })));
+}
+
+function pickChoice(nonce) {
+  if (!isNonce(nonce)) throw new UserError('選択を受け付けられませんでした');
+  writePrivateJson(choiceFile(nonce), {i: Number(conf('pp_choice', '-1'))});
+  return '';
+}
+
+function isNonce(s) {
+  return /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(String(s));
+}
+
+function choiceFile(nonce) {
+  return `${CACHE_DIR}/choice-${nonce}.json`;
+}
+
+// A choice made after the wait has nobody left to read it.
+function removeStaleChoices(maxAge) {
+  const names = ObjC.deepUnwrap(fm.contentsOfDirectoryAtPathError($(CACHE_DIR), null)) || [];
+  for (const name of names.filter(n => /^choice-.+\.json$/.test(n))) {
+    const path = `${CACHE_DIR}/${name}`;
+    const attrs = fm.attributesOfItemAtPathError($(path), null);
+    if (!attrs.isNil() && -Number(attrs.fileModificationDate.timeIntervalSinceNow) > maxAge) fm.removeItemAtPathError($(path), null);
+  }
+}
+
+// ---- Run Script: paste / type / copy ----
+
+function action(ref) {
+  const act = conf('pp_act', 'paste');
+  if (act === 'refresh') return refresh(false);
+  if (!VERBS[act]) throw new UserError(`不明な操作です: ${act}`);
+  const field = conf('pp_field', 'password');
+  const target = act === 'copy' ? null : waitForTarget();
+  const item = getItem(ref, true);
+  const title = item.title || conf('pp_title', '');
+  const get = spec => pick(item, spec, ref, VERBS[act]);
+  const steps = act.startsWith('combo') ? [get('username'), TAB, get('password')] : [get(field)];
+  if (steps.includes(null)) return '';
+  let message = '';
+  if (act === 'copy') message = copy(steps[0], title, '');
+  else if (act === 'paste' || act === 'combo') message = paste(target, steps, title, act === 'paste');
+  else type(target, steps);
+  touchRecent(ref);
+  if (isStale(loadItems())) spawnSelf(['refresh', '--if-authorized']);
+  return message;
+}
+
+function waitForTarget() {
+  for (let n = 0; n < 20; n++) {
+    const p = frontmost();
+    if (p && !String(p.bundle).startsWith(ALFRED_ID)) return p;
+    delay(0.05);
+  }
+  throw new UserError('貼り付け先のアプリを特定できませんでした');
+}
+
+// The Touch ID prompt can take focus; never paste or type into a different app than the one we started from.
+function focus(target) {
+  for (let n = 0; n < 20; n++) {
+    const p = frontmost();
+    if (p && p.pid === target.pid) return true;
+    if (n % 10 === 0) activate(target.pid);
+    delay(0.05);
+  }
+  return false;
+}
+
+function paste(target, steps, title, fallbackToCopy) {
+  if (!focus(target)) {
+    if (fallbackToCopy) return copy(steps[0], title, `${target.name} に戻れなかったため、`);
+    throw new UserError(`${target.name} に戻れなかったため中止しました`);
+  }
+  const pb = generalPasteboard();
+  const saved = snapshot(pb);
+  let mine = -1;
+  try {
+    for (const step of steps) {
+      if (step !== TAB) mine = putSecret(pb, step.value);
+      if (!focus(target)) throw new UserError(`${target.name} に戻れなかったため中止しました`);
+      if (step === TAB) {
+        pressTab();
+        continue;
+      }
+      systemEvents().keystroke('v', {using: 'command down'});
+      delay(restoreDelay());
+    }
+  } finally {
+    if (mine !== -1 && changeCount(pb) === mine) restore(pb, saved);
+  }
+  return '';
+}
+
+function type(target, steps) {
+  if (steps.some(s => s !== TAB && /[\r\n]/.test(s.value))) throw new UserError('改行を含む値はキー入力できません');
+  for (const step of steps) {
+    if (!focus(target)) throw new UserError(`${target.name} に戻れなかったため中止しました`);
+    if (step === TAB) {
+      pressTab();
+    } else {
+      systemEvents().keystroke(step.value);
+      delay(0.1);
+    }
+  }
+}
+
+function copy(picked, title, prefix) {
+  const mine = putSecret(generalPasteboard(), picked.value);
+  spawnSelf(['clear', String(clearSeconds()), String(mine)]);
+  return `${prefix}${title} の ${picked.label} をコピーしました（${clearSeconds()} 秒後に消去）`;
+}
+
+function clearLater(seconds, expected) {
+  delay(Number(seconds));
+  const pb = generalPasteboard();
+  if (changeCount(pb) === Number(expected)) pb.clearContents;
+  return '';
+}
+
+function pressTab() {
+  systemEvents().keyCode(48);
+  delay(0.2);
+}
+
+// ---- OS primitives ----
+
+let SE = null;
+function systemEvents() {
+  return SE || (SE = Application('System Events'));
+}
+
+function frontmost() {
+  try {
+    const p = systemEvents().processes.whose({frontmost: true})[0];
+    return {pid: p.unixId(), bundle: p.bundleIdentifier() || '', name: p.name()};
+  } catch (e) {
+    return null;
+  }
+}
+
+function activate(pid) {
+  try { systemEvents().processes.whose({unixId: pid})[0].frontmost = true; } catch (e) {}
+}
+
+function runTrigger(name, argument) {
+  Application(ALFRED_ID).runTrigger(name, {inWorkflow: conf('alfred_workflow_bundleid', 'com.heat1024.1passpaster'), withArgument: argument});
+}
+
+function generalPasteboard() {
+  return $.NSPasteboard.generalPasteboard;
+}
+
+// JXA bridges NSInteger as a string.
+function changeCount(pb) {
+  return Number(pb.changeCount);
+}
+
+// Concealed/Transient markers ask clipboard managers not to record the value;
+// current-host-only keeps it off Universal Clipboard.
+function putSecret(pb, text) {
+  pb.prepareForNewContentsWithOptions($.NSPasteboardContentsCurrentHostOnly);
+  pb.setStringForType($(text), $(STRING_TYPE));
+  for (const t of MARKER_TYPES) pb.setDataForType($.NSData.data, $(t));
+  return changeCount(pb);
+}
+
+function snapshot(pb) {
+  const saved = [];
+  const items = pb.pasteboardItems;
+  if (!items || items.isNil()) return saved;
+  for (let n = 0; n < Number(items.count); n++) {
+    const item = items.objectAtIndex(n);
+    const types = item.types;
+    const entry = [];
+    for (let k = 0; k < Number(types.count); k++) {
+      const t = types.objectAtIndex(k);
+      const d = item.dataForType(t);
+      if (!d.isNil()) entry.push([t, d]);
+    }
+    saved.push(entry);
+  }
+  return saved;
+}
+
+function restore(pb, saved) {
+  pb.clearContents;
+  if (!saved.length) return;
+  const objects = $.NSMutableArray.array;
+  for (const entry of saved) {
+    const item = $.NSPasteboardItem.alloc.init;
+    for (const [t, d] of entry) item.setDataForType(d, t);
+    objects.addObject(item);
+  }
+  pb.writeObjects(objects);
+}
+
+function spawnSelf(args) {
+  const task = $.NSTask.alloc.init;
+  const devnull = $.NSFileHandle.fileHandleWithNullDevice;
+  task.setExecutableURL($.NSURL.fileURLWithPath('/usr/bin/osascript'));
+  task.setArguments($(['-l', 'JavaScript', scriptPath()].concat(args)));
+  task.setStandardInput(devnull);
+  task.setStandardOutput(devnull);
+  task.setStandardError(devnull);
+  task.launchAndReturnError(null);
+}
+
+function scriptPath() {
+  const path = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).find(a => /\.js$/.test(a));
+  return path.startsWith('/') ? path : `${fm.currentDirectoryPath.js}/${path}`;
+}

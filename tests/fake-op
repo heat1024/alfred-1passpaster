@@ -1,0 +1,18 @@
+#!/bin/bash
+# Stand-in for the 1Password CLI, driven by tests/run_tests.py.
+echo "$*" >> "$FAKE_OP_STATE/op.log"
+case "$1" in
+  whoami)
+    [ -f "$FAKE_OP_STATE/whoami-fail" ] && { echo '[ERROR] 2026/12/09 12:00:00 account is not signed in' >&2; exit 1; }
+    echo '{"url":"example.1password.com"}' ;;
+  account) cat "$FAKE_OP_FIXTURES/accounts.json" ;;
+  item)
+    case "$2" in
+      list) cat "$FAKE_OP_FIXTURES/items.json" ;;
+      get)
+        [[ " $* " == *" --otp "* ]] && { echo "012345"; exit 0; }
+        f="$FAKE_OP_FIXTURES/item-$3.json"
+        [ -f "$f" ] || { echo "[ERROR] 2026/12/09 12:00:00 \"$3\" isn't an item in the \"V1\" vault. Specify the item with its UUID, name, or domain." >&2; exit 1; }
+        cat "$f" ;;
+    esac ;;
+esac

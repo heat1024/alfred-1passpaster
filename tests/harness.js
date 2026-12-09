@@ -1,0 +1,278 @@
+
+// ---- test harness: appended after onepp.js; overrides OS primitives ----
+const TESTPB = $.NSPasteboard.pasteboardWithName($('com.heat1024.onepp.test'));
+const TARGET = {pid: 4242, bundle: 'com.example.editor', name: 'Editor'};
+const OTHER = {pid: 999, bundle: 'com.example.chat', name: 'Chat'};
+const ALFRED = {pid: 1, bundle: 'com.runningwithcrayons.Alfred', name: 'Alfred'};
+const SECRETS = ['DUMMY-PASS-2', 'DUMMYOTP2', '012345', 'DUMMY-PASS-1', 'DUMMY-PIN-9', 'DUMMYOTPSECRET', '123456', 'DUMMY-NOTE', 'DUMMY-CRED-A', 'DUMMY-CRED-B', 'DUMMY-PASSPHRASE', 'DUMMY-SUDO', 'DUMMY-OPENSSH', 'DUMMY-PKCS8', 'DUMMY-OLD-PASS', 'DUMMY-SSH-NOTE', 'DUMMYPUB', 'DUMMYFP'];
+const LOGIN = 'ACC1:V1:itemlogin1';
+const API = 'ACC1:V2:itemapi1';
+const SSH = 'ACC1:V2:itemssh1';
+const LEGACY = 'ACC1:V1:itemlogin2';
+let FRONT_SEQ = [TARGET];
+let LOG = [];
+const RESULTS = [];
+let CHOICE = -1;
+let ASKED = [];
+
+function generalPasteboard() { return TESTPB; }
+function frontmost() { return FRONT_SEQ.length > 1 ? FRONT_SEQ.shift() : FRONT_SEQ[0]; }
+function activate(pid) { LOG.push(['activate', pid]); }
+function spawnSelf(args) { LOG.push(['spawn', args.join(' ')]); }
+function runTrigger(name, argument) {
+  const c = JSON.parse(argument);
+  ASKED.push({name, nonce: c.n, title: c.t, verb: c.v, titles: c.o.map(o => o.t), kinds: c.o.map(o => o.k), raw: argument});
+  if (CHOICE !== -1) { setEnv({pp_choice: String(CHOICE)}); pickChoice(c.n); }
+}
+function systemEvents() {
+  return {
+    keystroke: (text, opts) => LOG.push(['keystroke', text, opts ? opts.using : null, pbText()]),
+    keyCode: code => LOG.push(['keyCode', code]),
+  };
+}
+
+function pbText() { const s = TESTPB.stringForType($(STRING_TYPE)); return s.isNil() ? null : s.js; }
+function pbTypes() { return ObjC.deepUnwrap(TESTPB.types) || []; }
+function setClip(text) { TESTPB.clearContents; TESTPB.setStringForType($(text), $(STRING_TYPE)); }
+function check(name, cond, detail) { RESULTS.push({name, ok: !!cond, detail: cond ? '' : String(detail)}); }
+function attempt(fn) { try { return {value: fn()}; } catch (e) { return {error: e.message}; } }
+function setEnv(o) { Object.keys(o).forEach(k => { ENV[k] = o[k]; }); }
+function leaked(s) { return SECRETS.filter(x => String(s).includes(x)); }
+function strokes() { return LOG.filter(l => l[0] === 'keystroke'); }
+function opLog() {
+  const s = $.NSString.stringWithContentsOfFileEncodingError($(ENV.FAKE_OP_STATE + '/op.log'), $.NSUTF8StringEncoding, null);
+  return s.isNil() ? [] : s.js.trim().split('\n').filter(Boolean);
+}
+function resetOpLog() { $('').writeToFileAtomicallyEncodingError($(ENV.FAKE_OP_STATE + '/op.log'), true, $.NSUTF8StringEncoding, null); }
+function reset(clip, front, choice) {
+  if (clip !== null) setClip(clip);
+  LOG = []; ASKED = []; FRONT_SEQ = front || [TARGET]; CHOICE = choice === undefined ? -1 : choice; resetOpLog();
+}
+function act(a, field) { setEnv({pp_act: a, pp_field: field, pp_title: 'GitHub (work)'}); }
+
+function run() {
+  resetOpLog();
+  check('refresh: message', /^5 件/.test(refresh(false)), 'unexpected message');
+
+  // search
+  let s = JSON.parse(search('git'));
+  check('search: git -> GitHub first', s.items[0].title === 'GitHub (work)' && s.items[0].arg === LOGIN, JSON.stringify(s.items.map(i => i.title)));
+  check('search: 5 mods', JSON.stringify(Object.keys(s.items[0].mods).sort()) === '["alt","cmd","ctrl","fn","shift"]', Object.keys(s.items[0].mods));
+  check('search: mods carry arg+vars', Object.values(s.items[0].mods).every(m => m.arg === LOGIN && m.variables.pp_title === 'GitHub (work)'), 'mods incomplete');
+  check('search: subtitle', s.items[0].subtitle === 'Employee  ·  taro  ·  github.com', s.items[0].subtitle);
+  s = JSON.parse(search('サーバー'));
+  check('search: NFKC (full-width query vs half-width title)', s.items.length === 1 && s.items[0].title === 'ｻｰﾊﾞｰ管理 admin01', JSON.stringify(s.items.map(i => i.title)));
+  s = JSON.parse(search('dmin0'));
+  check('search: substring inside a word', s.items.length === 1, JSON.stringify(s.items.map(i => i.title)));
+  s = JSON.parse(search('infra root'));
+  check('search: AND across vault and username', s.items.length === 1 && s.items[0].title.includes('admin01'), JSON.stringify(s.items.map(i => i.title)));
+  s = JSON.parse(search('SECRET-NOTE'));
+  check('search: secure note text is not cached', s.items.length === 1 && s.items[0].variables.pp_act === 'refresh', JSON.stringify(s.items.map(i => i.title)));
+  s = JSON.parse(search(''));
+  check('search: empty query without history -> refresh only', s.items.length === 1 && s.items[0].variables.pp_act === 'refresh', JSON.stringify(s.items.map(i => i.title)));
+
+  // paste password
+  reset('PREVIOUS-CLIP'); act('paste', 'password');
+  let r = attempt(() => action(LOGIN));
+  check('paste: no error', !r.error, r.error);
+  check('paste: exactly one cmd+v', strokes().length === 1 && strokes()[0][1] === 'v' && strokes()[0][2] === 'command down', JSON.stringify(strokes().map(k => k[2])));
+  check('paste: clipboard held the secret at paste time', strokes().length && strokes()[0][3] === 'DUMMY-PASS-1', 'clipboard mismatch at paste');
+  check('paste: previous clipboard restored', pbText() === 'PREVIOUS-CLIP' && !pbTypes().includes(MARKER_TYPES[0]), JSON.stringify(pbTypes()));
+  check('paste: no notification text', r.value === '', r.value);
+  check('paste: item get uses --reveal', opLog().some(l => /^item get itemlogin1 --vault V1 --account ACC1 --reveal/.test(l)), opLog().join(' | '));
+  check('paste: recent updated', loadRecent()[0] === LOGIN, JSON.stringify(loadRecent()));
+  check('paste: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn'), JSON.stringify(LOG));
+
+  s = JSON.parse(search(''));
+  check('search: empty query -> recent first, refresh last', s.items[0].arg === LOGIN && s.items[s.items.length - 1].variables.pp_act === 'refresh', JSON.stringify(s.items.map(i => i.title)));
+  s = JSON.parse(search('m'));
+  check('search: ranking (prefix > word start > inside > other fields, then recent)',
+    JSON.stringify(s.items.map(i => i.title)) === JSON.stringify(['Multi secret', 'Server memo', 'ｻｰﾊﾞｰ管理 admin01', 'GitHub (work)', 'Wifi']),
+    JSON.stringify(s.items.map(i => i.title)));
+
+  // copy
+  reset('PREV'); act('copy', 'password');
+  r = attempt(() => action(LOGIN));
+  check('copy: secret on clipboard', pbText() === 'DUMMY-PASS-1', 'clipboard mismatch');
+  check('copy: concealed + transient markers', MARKER_TYPES.every(t => pbTypes().includes(t)), JSON.stringify(pbTypes()));
+  const spawned = LOG.filter(l => l[0] === 'spawn');
+  check('copy: clear job scheduled with changeCount', spawned.length === 1 && spawned[0][1] === `clear 30 ${TESTPB.changeCount}`, JSON.stringify(spawned));
+  check('copy: message names item, no secret', r.value && r.value.includes('GitHub (work)') && !leaked(r.value).length, r.value || r.error);
+  check('copy: no keystrokes', !strokes().length, 'keystroke happened');
+
+  const cc = TESTPB.changeCount;
+  clearLater(0, cc);
+  check('clear: clears when clipboard unchanged', pbText() === null, 'not cleared');
+  setClip('USER-COPIED');
+  clearLater(0, cc);
+  check('clear: keeps clipboard changed by the user', pbText() === 'USER-COPIED', pbText());
+
+  // combo / type / other fields
+  reset('PREV2'); act('combo', '');
+  r = attempt(() => action(LOGIN));
+  const seq = LOG.filter(l => l[0] === 'keystroke' || l[0] === 'keyCode').map(l => l[0] === 'keystroke' ? `v:${l[3]}` : `key:${l[1]}`);
+  check('combo: username, tab, password', JSON.stringify(seq) === JSON.stringify(['v:taro', 'key:48', 'v:DUMMY-PASS-1']), JSON.stringify(seq));
+  check('combo: clipboard restored', pbText() === 'PREV2', pbText());
+
+  reset('PREV3'); act('type', 'password');
+  r = attempt(() => action(LOGIN));
+  check('type: keystrokes the value, clipboard untouched', strokes().length === 1 && strokes()[0][1] === 'DUMMY-PASS-1' && strokes()[0][2] === null && pbText() === 'PREV3', r.error || 'mismatch');
+
+  reset('PREV4'); act('combo-type', '');
+  r = attempt(() => action(LOGIN));
+  const tseq = LOG.filter(l => l[0] === 'keystroke' || l[0] === 'keyCode').map(l => l[0] === 'keystroke' ? `t:${l[1]}` : `key:${l[1]}`);
+  check('combo-type: username, tab, password', JSON.stringify(tseq) === JSON.stringify(['t:taro', 'key:48', 't:DUMMY-PASS-1']), JSON.stringify(tseq));
+
+  reset('PREV5'); act('type', JSON.stringify({s: '', id: 'notesPlain'}));
+  r = attempt(() => action(LOGIN));
+  check('type: multi-line value refused', r.error && r.error.includes('改行') && !strokes().length, r.error || 'typed');
+
+  reset('PREV6'); act('paste', 'otp');
+  r = attempt(() => action(LOGIN));
+  check('otp: pastes the current code, not the otpauth secret', strokes().length === 1 && strokes()[0][3] === '123456', r.error || JSON.stringify(strokes().map(k => k[3] === '123456')));
+
+  reset('PREV7'); act('paste', JSON.stringify({s: 'add more', id: 'pin1'}));
+  r = attempt(() => action(LOGIN));
+  check('field spec: custom field in a section', strokes().length === 1 && strokes()[0][3] === 'DUMMY-PIN-9', r.error || 'mismatch');
+
+  reset('PREV8'); act('paste', JSON.stringify({url: 0}));
+  r = attempt(() => action(LOGIN));
+  check('field spec: url', strokes().length === 1 && strokes()[0][3] === 'https://github.com/login', r.error || 'mismatch');
+
+  // no single password field: ask which field to use
+  reset('PREV9', null, -1); act('paste', 'password');
+  r = attempt(() => action(API));
+  check('ambiguous: cancel -> nothing pasted, clipboard untouched', ASKED.length === 1 && r.value === '' && !strokes().length && pbText() === 'PREV9', r.error || r.value || 'pasted');
+  check('ambiguous: cancel does not touch recent', !loadRecent().includes(API), JSON.stringify(loadRecent()));
+
+  reset('PREV20', null, 1); act('paste', 'password');
+  r = attempt(() => action(SSH));
+  check('ambiguous: asks once in Alfred with the item title', ASKED.length === 1 && ASKED[0].name === 'choose' && ASKED[0].title === 'id_rsa_dummy' && ASKED[0].verb === '貼り付け', JSON.stringify(ASKED.map(a => [a.name, a.title, a.verb])));
+  check('ambiguous: secrets first, empty fields hidden',
+    JSON.stringify(ASKED[0] && ASKED[0].titles) === JSON.stringify(['鍵パスフレーズ', 'sudo パスワード', 'public key', 'fingerprint', 'private key', 'key type', 'メモ']) &&
+    JSON.stringify(ASKED[0].kinds) === JSON.stringify(['秘匿フィールド', '秘匿フィールド', 'テキスト', 'テキスト', 'SSH 鍵', 'テキスト', 'メモ']),
+    JSON.stringify(ASKED[0] && [ASKED[0].titles, ASKED[0].kinds]));
+  check('ambiguous: choices carry no values', !leaked(JSON.stringify(ASKED)).length, leaked(JSON.stringify(ASKED)));
+  check('ambiguous: pastes the chosen field and restores the clipboard', strokes().length === 1 && strokes()[0][3] === 'DUMMY-SUDO' && pbText() === 'PREV20', r.error || 'mismatch');
+  check('ambiguous: one item get only', opLog().filter(l => l.startsWith('item get')).length === 1, opLog().join(' | '));
+  check('ambiguous: recent updated', loadRecent()[0] === SSH, JSON.stringify(loadRecent()));
+  check('ambiguous: choice file removed after use', ASKED[0] && !fm.fileExistsAtPath($(choiceFile(ASKED[0].nonce))), 'choice file left');
+
+  const OLD = '0123ABCD-0000-4000-8000-0000000000AA';
+  const FRESH = '0123ABCD-0000-4000-8000-0000000000BB';
+  writePrivateJson(choiceFile(OLD), {i: 0});
+  fm.setAttributesOfItemAtPathError($({NSFileModificationDate: $.NSDate.dateWithTimeIntervalSinceNow(-3600)}), $(choiceFile(OLD)), null);
+  writePrivateJson(choiceFile(FRESH), {i: 0});
+  reset('PREV29', null, 0); act('paste', 'password');
+  r = attempt(() => action(SSH));
+  check('stale choice files are removed, recent ones kept', !fm.fileExistsAtPath($(choiceFile(OLD))) && fm.fileExistsAtPath($(choiceFile(FRESH))) && strokes().length === 1, r.error || 'mismatch');
+  fm.removeItemAtPathError($(choiceFile(FRESH)), null);
+
+  reset('PREV28', null, 99); act('paste', 'password');
+  r = attempt(() => action(SSH));
+  check('ambiguous: out-of-range choice -> nothing pasted', r.value === '' && !strokes().length && pbText() === 'PREV28', r.error || r.value || 'pasted');
+
+  reset('PREV21', null, 0); act('copy', 'password');
+  r = attempt(() => action(SSH));
+  check('ambiguous copy: copies the chosen field', ASKED.length === 1 && ASKED[0].verb === 'コピー' && pbText() === 'DUMMY-PASSPHRASE' && r.value && r.value.includes('鍵パスフレーズ') && !leaked(r.value).length, r.value || r.error);
+
+  reset('PREV22', null, 4); act('type', 'password');
+  r = attempt(() => action(SSH));
+  check('ambiguous type: multi-line private key refused', r.error && r.error.includes('改行') && !strokes().length, r.error || 'typed');
+
+  reset('PREV23', [TARGET, OTHER, TARGET], 1); act('paste', 'password');
+  r = attempt(() => action(SSH));
+  check('ambiguous: refocuses the target after the dialog', strokes().length === 1 && strokes()[0][3] === 'DUMMY-SUDO' && LOG.some(l => l[0] === 'activate' && l[1] === TARGET.pid), r.error || JSON.stringify(LOG));
+
+  reset('PREV24', null, 1); act('combo', '');
+  r = attempt(() => action(API));
+  const aseq = LOG.filter(l => l[0] === 'keystroke' || l[0] === 'keyCode').map(l => l[0] === 'keystroke' ? `v:${l[3]}` : `key:${l[1]}`);
+  check('combo with ambiguous password: asks for the password only', ASKED.length === 1 && ASKED[0].verb === 'パスワードとして使用' && JSON.stringify(aseq) === JSON.stringify(['v:apiuser', 'key:48', 'v:DUMMY-CRED-B']), r.error || JSON.stringify(aseq));
+
+  reset('PREV25', null, 0); act('paste', 'password');
+  r = attempt(() => action(LEGACY));
+  check('empty password field: asks, empty field not offered', ASKED.length === 1 && JSON.stringify(ASKED[0].titles) === JSON.stringify(['Old › 旧パスワード', 'ユーザー名']) && strokes().length === 1 && strokes()[0][3] === 'DUMMY-OLD-PASS', r.error || JSON.stringify(ASKED[0] && ASKED[0].titles));
+
+  reset('PREV26'); act('paste', JSON.stringify({s: '', id: 'private_key'}));
+  r = attempt(() => action(SSH));
+  check('ssh key: pastes the OpenSSH format', strokes().length === 1 && strokes()[0][3].includes('DUMMY-OPENSSH') && !strokes()[0][3].includes('DUMMY-PKCS8'), r.error || 'mismatch');
+
+  reset('PREV27'); act('paste', 'password');
+  r = attempt(() => action(LOGIN));
+  check('clear password field: no dialog', !ASKED.length && strokes().length === 1 && strokes()[0][3] === 'DUMMY-PASS-1', r.error || 'asked');
+
+  reset('PREV10'); act('paste', 'username');
+  r = attempt(() => action(API));
+  check('username: falls back to field id "username"', strokes().length === 1 && strokes()[0][3] === 'apiuser', r.error || 'mismatch');
+
+  reset('PREV16'); act('paste', 'otp');
+  r = attempt(() => action('ACC1:V1:itemotp2'));
+  check('otp fallback: raw op --otp keeps the leading zero', strokes().length === 1 && strokes()[0][3] === '012345' && opLog().some(l => / --otp$/.test(l)), r.error || opLog().join(' | '));
+  reset('PREV17'); act('paste', 'otp');
+  r = attempt(() => action('ACC1:V1:itemotp3'));
+  check('otp fallback: refused when several OTP fields', r.error && !strokes().length && !opLog().some(l => / --otp$/.test(l)), r.error || 'pasted');
+
+  // focus safety
+  reset('PREV11', [TARGET, OTHER]); act('paste', 'password');
+  r = attempt(() => action(LOGIN));
+  check('refocus fails: copies instead of pasting', r.value && r.value.startsWith('Editor に戻れなかったため') && pbText() === 'DUMMY-PASS-1' && !strokes().length, r.value || r.error);
+  check('refocus fails: tried to activate the target', LOG.some(l => l[0] === 'activate' && l[1] === TARGET.pid), JSON.stringify(LOG));
+
+  reset('PREV12', [TARGET, OTHER]); act('combo', '');
+  r = attempt(() => action(LOGIN));
+  check('refocus fails (combo): aborted, clipboard untouched', r.error && r.error.includes('中止') && pbText() === 'PREV12' && !strokes().length, r.error || r.value);
+
+  reset('PREV13', [TARGET, TARGET, OTHER]); act('paste', 'password');
+  r = attempt(() => action(LOGIN));
+  check('focus lost before cmd+v: aborted and restored', r.error && r.error.includes('中止') && pbText() === 'PREV13' && !strokes().length, (r.error || r.value) + ' / ' + pbText());
+
+  reset('PREV14', [ALFRED]); act('paste', 'password');
+  r = attempt(() => action(LOGIN));
+  check('Alfred still frontmost: refused before calling op', r.error && r.error.includes('特定できません') && !opLog().length, r.error || opLog().join(' | '));
+
+  // background refresh
+  const cache = loadItems();
+  cache.updated = Date.now() - 13 * 3600 * 1000;
+  writePrivateJson(ITEMS_FILE, cache);
+  reset('PREV15'); act('paste', 'password');
+  r = attempt(() => action(LOGIN));
+  check('stale cache: background refresh after a successful paste', LOG.some(l => l[0] === 'spawn' && l[1] === 'refresh --if-authorized'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+
+  $('').writeToFileAtomicallyEncodingError($(ENV.FAKE_OP_STATE + '/whoami-fail'), true, $.NSUTF8StringEncoding, null);
+  resetOpLog();
+  r = attempt(() => refresh(true));
+  check('refresh --if-authorized: skipped when not signed in', r.value === '' && !opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+  fm.removeItemAtPathError($(ENV.FAKE_OP_STATE + '/whoami-fail'), null);
+  resetOpLog();
+  r = attempt(() => refresh(true));
+  check('refresh --if-authorized: refreshes when signed in', /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+
+  // Alfred side of the field choice
+  const N = '0123ABCD-0000-4000-8000-00000000ABCD';
+  const cj = JSON.parse(choices(JSON.stringify({n: N, t: 'id_rsa_dummy', v: '貼り付け',
+    o: [{t: '鍵パスフレーズ', k: '秘匿フィールド', i: 'a.icns'}, {t: 'メモ', k: 'メモ', i: 'b.icns'}]})));
+  check('choices: one row per option, arg is the nonce', cj.items.length === 2 && cj.items.every(i => i.arg === N) && cj.items[1].variables.pp_choice === '1' && cj.items[0].subtitle === '秘匿フィールド  ·  ↩ 貼り付け  ·  id_rsa_dummy', JSON.stringify(cj.items));
+  r = attempt(() => choices('{"n":"../x","o":[]}'));
+  check('choices: rejects a malformed request', r.error && r.error.includes('選択肢'), r.error || r.value);
+  r = attempt(() => pickChoice('../../x'));
+  check('pick: rejects a malformed nonce', r.error && r.error.includes('受け付けられません'), r.error || 'accepted');
+
+  // fields
+  resetOpLog();
+  let f = JSON.parse(fields(LOGIN));
+  let f2;
+  check('fields: order', JSON.stringify(f.items.map(i => i.title)) === JSON.stringify(['ユーザー名 ⇥ パスワード', 'ユーザー名', 'パスワード', 'one-time password', 'PIN', 'メモ', 'website']), JSON.stringify(f.items.map(i => i.title)));
+  check('fields: no secret values in output', !leaked(JSON.stringify(f)).length, leaked(JSON.stringify(f)));
+  check('fields: item get without --reveal', opLog().length === 1 && !opLog()[0].includes('--reveal'), opLog().join(' | '));
+  check('fields: username preview, section label', f.items[1].subtitle === 'taro' && f.items[3].subtitle === 'Security  ·  ワンタイムパスワード', `${f.items[1].subtitle} / ${f.items[3].subtitle}`);
+  f = JSON.parse(fields(API));
+  f2 = JSON.parse(fields(SSH));
+  check('fields (ssh): secrets first, empty hidden, no combo', JSON.stringify(f2.items.map(i => i.title)) === JSON.stringify(['鍵パスフレーズ', 'sudo パスワード', 'public key', 'fingerprint', 'private key', 'key type', 'メモ']), JSON.stringify(f2.items.map(i => i.title)));
+  check('fields (ssh): no values in output', !leaked(JSON.stringify(f2)).length, leaked(JSON.stringify(f2)));
+  f2 = JSON.parse(fields(LEGACY));
+  check('fields: no combo when the password is empty', JSON.stringify(f2.items.map(i => i.title)) === JSON.stringify(['ユーザー名', '旧パスワード']), JSON.stringify(f2.items.map(i => i.title)));
+  check('fields: no combo when the password is ambiguous', JSON.stringify(f.items.map(i => i.title)) === JSON.stringify(['ユーザー名', 'credential', 'secondary']), JSON.stringify(f.items.map(i => i.title)));
+
+  TESTPB.releaseGlobally;
+  return JSON.stringify(RESULTS);
+}
