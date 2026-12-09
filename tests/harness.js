@@ -63,12 +63,15 @@ function act(a, field) { setEnv({pp_act: a, pp_field: field, pp_title: 'GitHub (
 function run() {
   resetOpLog();
   check('refresh: message', /^5 件/.test(refresh(false)), 'unexpected message');
+  check('refresh: keeps the sign-in address of each account', JSON.stringify(loadItems().hosts) === '{"ACC1":"example.1password.com"}', JSON.stringify(loadItems().hosts));
 
   // search
   let s = JSON.parse(search('git'));
   check('search: git -> GitHub first', s.items[0].title === 'GitHub (work)' && s.items[0].arg === LOGIN, JSON.stringify(s.items.map(i => i.title)));
-  check('search: 5 mods', JSON.stringify(Object.keys(s.items[0].mods).sort()) === '["alt","cmd","ctrl","fn","shift"]', Object.keys(s.items[0].mods));
+  check('search: 6 mods', JSON.stringify(Object.keys(s.items[0].mods).sort()) === '["alt","cmd","cmd+shift","ctrl","fn","shift"]', Object.keys(s.items[0].mods));
   check('search: mods carry arg+vars', Object.values(s.items[0].mods).every(m => m.arg === LOGIN && m.variables.pp_title === 'GitHub (work)'), 'mods incomplete');
+  const linkMod = s.items[0].mods['cmd+shift'];
+  check('search: ⌘⇧ pastes the private link', linkMod.variables.pp_act === 'paste' && linkMod.variables.pp_field === 'link', JSON.stringify(linkMod));
   check('search: subtitle', s.items[0].subtitle === 'Employee  ·  taro  ·  github.com', s.items[0].subtitle);
   s = JSON.parse(search('サーバー'));
   check('search: NFKC (full-width query vs half-width title)', s.items.length === 1 && s.items[0].title === 'ｻｰﾊﾞｰ管理 admin01', JSON.stringify(s.items.map(i => i.title)));
@@ -158,6 +161,26 @@ function run() {
   reset('PREV8'); act('paste', JSON.stringify({url: 0}));
   r = attempt(() => action(LOGIN));
   check('field spec: url', strokes().length === 1 && strokes()[0][3] === 'https://github.com/login', r.error || 'mismatch');
+
+  // private link
+  const LINK = 'https://start.1password.com/open/i?a=ACC1&h=example.1password.com&i=itemlogin1&v=V1';
+  reset('PREV40'); act('paste', 'link');
+  r = attempt(() => action(LOGIN));
+  check('link: pastes the link built from the item list', strokes().length === 1 && strokes()[0][3] === LINK, r.error || JSON.stringify(strokes().map(k => k[3])));
+  check('link: no op call, so no Touch ID', !opLog().length, opLog().join(' | '));
+  check('link: previous clipboard restored', pbText() === 'PREV40', pbText());
+  check('link: completion message names the item and the link', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'プライベートリンク', '4242']]), JSON.stringify(dones()));
+  check('link: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+
+  const withHosts = loadItems();
+  writePrivateJson(ITEMS_FILE, Object.assign({}, withHosts, {hosts: undefined}));
+  reset('PREV41'); act('paste', 'link');
+  r = attempt(() => action(LOGIN));
+  check('link: item list from an older version -> op --share-link',
+    strokes().length === 1 && strokes()[0][3] === LINK && JSON.stringify(opLog()) === JSON.stringify(['item get itemlogin1 --vault V1 --account ACC1 --share-link']),
+    r.error || opLog().join(' | '));
+  check('link: item list from an older version is refreshed in the background', LOG.some(l => l[0] === 'spawn' && l[1] === 'refresh --if-authorized'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+  writePrivateJson(ITEMS_FILE, withHosts);
 
   // no single password field: ask which field to use
   reset('PREV9', null, -1); act('paste', 'password');

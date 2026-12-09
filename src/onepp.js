@@ -11,6 +11,7 @@ const CORE_ICONS = '/System/Library/CoreServices/CoreTypes.bundle/Contents/Resou
 const ALFRED_ID = 'com.runningwithcrayons.Alfred';
 const STRING_TYPE = 'public.utf8-plain-text';
 const MARKER_TYPES = ['org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'];
+const LINK_BASE = 'https://start.1password.com/open/i';
 const TAB = {tab: true};
 const MAX_RESULTS = 50;
 const MAX_RECENT = 10;
@@ -20,7 +21,7 @@ const STATUS_WINDOW_LEVEL = 25;
 // additional_information is the username for these categories; for notes it can be note text.
 const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
 const PURPOSE_LABELS = {USERNAME: 'ユーザー名', PASSWORD: 'パスワード', NOTES: 'メモ'};
-const SPEC_LABELS = {password: 'パスワード', username: 'ユーザー名', otp: 'ワンタイムパスワード'};
+const SPEC_LABELS = {password: 'パスワード', username: 'ユーザー名', otp: 'ワンタイムパスワード', link: 'プライベートリンク'};
 const VERBS = {paste: '貼り付け', copy: 'コピー', type: 'キー入力', combo: 'パスワードとして使用', 'combo-type': 'パスワードとして使用'};
 const DONE = {paste: '貼り付けました', combo: '貼り付けました', type: 'キー入力しました', 'combo-type': 'キー入力しました'};
 const TYPE_LABELS = {
@@ -129,8 +130,10 @@ function refresh(onlyIfAuthorized) {
     try { op(['whoami']); } catch (e) { return ''; }
   }
   const accounts = op(['account', 'list']);
+  const hosts = {};
   const items = [];
   for (const account of accounts) {
+    hosts[account.account_uuid] = account.url || '';
     const label = String(account.url || '').split('.')[0];
     for (const it of op(['item', 'list', '--account', account.account_uuid])) {
       items.push({
@@ -147,7 +150,7 @@ function refresh(onlyIfAuthorized) {
       });
     }
   }
-  writePrivateJson(ITEMS_FILE, {updated: Date.now(), accounts: accounts.length, items});
+  writePrivateJson(ITEMS_FILE, {updated: Date.now(), accounts: accounts.length, hosts, items});
   return `${items.length} 件のアイテム名を取得しました`;
 }
 
@@ -161,8 +164,9 @@ function loadItems() {
   return cache && Array.isArray(cache.items) ? cache : null;
 }
 
+// A list from before 1.3.0 has no sign-in addresses for private links.
 function isStale(cache) {
-  return !cache || Date.now() - cache.updated > confNumber('cache_hours', 12) * 3600 * 1000;
+  return !cache || !cache.hosts || Date.now() - cache.updated > confNumber('cache_hours', 12) * 3600 * 1000;
 }
 
 function loadRecent() {
@@ -262,6 +266,7 @@ function itemResult(e, multi) {
       ctrl: mod('⌃↩ ワンタイムパスワードを貼り付け', 'paste', 'otp'),
       fn: mod('fn↩ ユーザー名 ⇥ パスワードを貼り付け', 'combo', ''),
       shift: mod('⇧↩ フィールドを選んで貼り付け', 'fields', ''),
+      'cmd+shift': mod('⌘⇧↩ プライベートリンクを貼り付け（アクセス権のある人だけが開けるリンク）', 'paste', 'link'),
     },
   };
 }
@@ -460,6 +465,16 @@ function urlValue(item, n) {
   return {label: u.label || 'URL', value: u.href};
 }
 
+// Same link as `op item get --share-link`, built from the item list so that no Touch ID is needed.
+function privateLink(ref) {
+  const [account, vault, id] = splitRef(ref);
+  const cache = loadItems();
+  const host = cache && cache.hosts ? cache.hosts[account] : '';
+  if (!host) return {label: SPEC_LABELS.link, value: op(['item', 'get', id, '--vault', vault, '--account', account, '--share-link'], true)};
+  const query = {a: account, h: host, i: id, v: vault};
+  return {label: SPEC_LABELS.link, value: `${LINK_BASE}?${Object.keys(query).map(k => `${k}=${encodeURIComponent(query[k])}`).join('&')}`};
+}
+
 // No single password field: ask instead of guessing from labels. Returns null when cancelled.
 function choose(item, ref, verb) {
   const rank = f => f.type === 'CONCEALED' ? 0 : f.type === 'OTP' ? 1 : isUsername(f) ? 2 : 3;
@@ -549,11 +564,15 @@ function action(ref) {
   if (!VERBS[act]) throw new UserError(`不明な操作です: ${act}`);
   const field = conf('pp_field', 'password');
   const target = act === 'copy' ? null : waitForTarget();
-  const item = getItem(ref, true);
-  const title = item.title || conf('pp_title', '');
-  const get = spec => pick(item, spec, ref, VERBS[act]);
+  let item = null;
+  const get = spec => {
+    if (spec === 'link') return privateLink(ref);
+    item = item || getItem(ref, true);
+    return pick(item, spec, ref, VERBS[act]);
+  };
   const steps = act.startsWith('combo') ? [get('username'), TAB, get('password')] : [get(field)];
   if (steps.includes(null)) return '';
+  const title = (item && item.title) || conf('pp_title', '');
   let message = '';
   if (act === 'copy') message = copy(steps[0], title, '');
   else if (act === 'paste' || act === 'combo') message = paste(target, steps, title, act === 'paste');

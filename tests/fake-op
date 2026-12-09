@@ -13,6 +13,7 @@ case "$1" in
         [[ " $* " == *" --otp "* ]] && { echo "012345"; exit 0; }
         f="$FAKE_OP_FIXTURES/item-$3.json"
         [ -f "$f" ] || { echo "[ERROR] 2026/12/09 12:00:00 \"$3\" isn't an item in the \"V1\" vault. Specify the item with its UUID, name, or domain." >&2; exit 1; }
+        [[ " $* " == *" --share-link "* ]] && { echo "https://start.1password.com/open/i?a=$7&h=example.1password.com&i=$3&v=$5"; exit 0; }
         cat "$f" ;;
     esac ;;
 esac

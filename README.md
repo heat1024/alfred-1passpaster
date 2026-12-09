@@ -46,8 +46,11 @@ Type `1p` followed by one or more words. Each word is matched as a substring aga
 | ⌃↩ | Paste the current one-time password |
 | fn↩ | Paste the username, press Tab, paste the password |
 | ⇧↩ | List all fields of the item, then ↩ paste, ⌘↩ copy or ⌥↩ type the selected one |
+| ⌘⇧↩ | Paste the item's private link, the same link as **Copy Private Link** in 1Password. Only people who can already access the item can open it |
 
 **Which field is the password.** It is the field with the Password purpose. Items without such a field use their only filled concealed field. Field labels are never guessed. If this does not give exactly one filled field (an empty password, an SSH key item with both a key passphrase and a sudo password, a secure note), Alfred opens again after Touch ID with that item's fields and you choose one. Nothing is pasted if you press Esc or do not choose within 60 seconds.
+
+**Private link.** The link is built from the item list, so pasting it never calls `op` and never asks for Touch ID. It is the same as the output of `op item get --share-link`. An item list made by a version before 1.3.0 has no sign-in addresses; until it is refreshed, the link is fetched with `op item get --share-link`, and the list is refreshed in the background after the next successful action if the CLI is already authorized.
 
 **Completion message.** Password prompts in a terminal often show nothing while you paste or type. After a paste or keystrokes, a small message such as 「貼り付けました」 (pasted) appears near the bottom of the screen for 1.5 seconds (`hud_seconds`), with the item title and field name. With several displays it appears on the one that holds the window you pasted into. It never takes focus and clicks pass through it, so you can keep typing. Copying (⌘↩) shows a notification instead.
 
@@ -74,7 +77,7 @@ Nothing secret. The files are:
 
 | File | Contents |
 |---|---|
-| `~/Library/Caches/com.runningwithcrayons.Alfred/Workflow Data/com.heat1024.1passpaster/items.json` | Account UUID and the first part of its sign-in address, vault ID and name, item ID, title and category, primary URL, tags, and for Login, Server, Database, Email Account and API Credential items the subtitle 1Password shows for the item (usually the username). No passwords and no note text. Mode 0600 in a 0700 folder |
+| `~/Library/Caches/com.runningwithcrayons.Alfred/Workflow Data/com.heat1024.1passpaster/items.json` | Account UUID and sign-in address, vault ID and name, item ID, title and category, primary URL, tags, and for Login, Server, Database, Email Account and API Credential items the subtitle 1Password shows for the item (usually the username). No passwords and no note text. Mode 0600 in a 0700 folder |
 | `~/Library/Application Support/Alfred/Workflow Data/com.heat1024.1passpaster/recent.json` | IDs of the last 10 items used |
 | `choice-<random>.json` in the cache folder | Only the number of the field you chose in the field list. Deleted after use |
 

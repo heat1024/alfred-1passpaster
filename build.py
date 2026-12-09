@@ -12,7 +12,7 @@ SRC = os.path.join(ROOT, 'src')
 OUT = os.path.join(ROOT, 'build', '1PassPaster')
 DIST = os.path.join(ROOT, 'dist', '1PassPaster.alfredworkflow')
 FILES = ['info.plist', 'onepp.js', 'icon.png']
-VERSION = '1.2.1'
+VERSION = '1.3.0'
 URL = 'https://github.com/heat1024/alfred-1passpaster'
 OSA = '/usr/bin/osascript -l JavaScript ./onepp.js'
 CMD, ALT, CTRL, SHIFT, FN = 1048576, 524288, 262144, 131072, 8388608
@@ -79,6 +79,7 @@ README = f"""1Password CLI（op）でアイテムを検索し、パスワード�
   ⌃↩   ワンタイムパスワードを貼り付け
   fn↩  ユーザー名 ⇥ パスワードを貼り付け
   ⇧↩   フィールド一覧から選ぶ（↩ 貼り付け / ⌘↩ コピー / ⌥↩ キー入力）
+  ⌘⇧↩  プライベートリンクを貼り付け（アクセス権のある人だけが開けるリンク。アイテム一覧から作るので Touch ID は不要）
 パスワード欄が 1 つに決まらないアイテム（SSH 鍵など）は、Touch ID の後に Alfred でフィールドを選びます（60 秒以内）。
 貼り付け・キー入力が終わると、貼り付け先のウィンドウがある画面の下寄りに「貼り付けました」などを 1.5 秒表示します（フォーカスは移りません）。
 
@@ -125,7 +126,7 @@ def info():
         ],
         'connections': {
             HOTKEY: [conn(ITEMS)],
-            ITEMS: [conn(RUN), conn(RUN, CMD), conn(RUN, ALT), conn(RUN, CTRL), conn(RUN, FN),
+            ITEMS: [conn(RUN), conn(RUN, CMD), conn(RUN, ALT), conn(RUN, CTRL), conn(RUN, FN), conn(RUN, CMD | SHIFT),
                     conn(ARGVARS, SHIFT, close=True)],
             ARGVARS: [conn(FIELDS)],
             FIELDS: [conn(RUN), conn(RUN, CMD), conn(RUN, ALT)],
