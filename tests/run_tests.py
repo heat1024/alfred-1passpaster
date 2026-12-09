@@ -96,6 +96,8 @@ def cli_tests(work):
     report('cli choices renders rows', json.loads(out)['items'][0]['arg'] == NONCE, out[:200])
     out, _ = osa(SRC, ['choices'], env)
     report('cli choices without request -> error row', '選択肢がありません' in json.loads(out)['items'][0]['title'], out[:200])
+    out, err = osa(SRC, ['done', '貼り付けました', 'x', 'y'], dict(env, hud_seconds='0'))
+    report('cli done with hud_seconds=0 shows nothing', out == '' and not err, out + err)
 
 
 def main():

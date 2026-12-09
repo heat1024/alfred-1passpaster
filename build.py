@@ -12,7 +12,7 @@ SRC = os.path.join(ROOT, 'src')
 OUT = os.path.join(ROOT, 'build', '1PassPaster')
 DIST = os.path.join(ROOT, 'dist', '1PassPaster.alfredworkflow')
 FILES = ['info.plist', 'onepp.js', 'icon.png']
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 URL = 'https://github.com/heat1024/alfred-1passpaster'
 OSA = '/usr/bin/osascript -l JavaScript ./onepp.js'
 CMD, ALT, CTRL, SHIFT, FN = 1048576, 524288, 262144, 131072, 8388608
@@ -80,6 +80,7 @@ README = f"""1Password CLI（op）でアイテムを検索し、パスワード�
   fn↩  ユーザー名 ⇥ パスワードを貼り付け
   ⇧↩   フィールド一覧から選ぶ（↩ 貼り付け / ⌘↩ コピー / ⌥↩ キー入力）
 パスワード欄が 1 つに決まらないアイテム（SSH 鍵など）は、Touch ID の後に Alfred でフィールドを選びます（60 秒以内）。
+貼り付け・キー入力が終わると、画面の下寄りに「貼り付けました」などを 1.5 秒表示します（フォーカスは移りません）。
 
 必要なもの: 1Password の 設定（Settings）→ Developer →「1Password CLIと連携」（Integrate with 1Password CLI）、op CLI、Alfred のアクセシビリティ許可。
 パスワードなどの値はディスクに保存しません。詳しくは {URL}
@@ -151,6 +152,7 @@ def info():
             textfield('clear_seconds', 'コピーの消去（秒）', '⌘↩ でコピーした値をクリップボードから消すまでの秒数', '30'),
             textfield('restore_delay', '貼り付け後の復元（秒）',
                       '貼り付けてから元のクリップボードに戻すまでの秒数。貼り付けが間に合わないアプリでは大きくする', '0.5'),
+            textfield('hud_seconds', '完了表示（秒）', '貼り付け・キー入力の後に完了を画面に表示する秒数。0 で表示しない', '1.5'),
             textfield('cache_hours', '一覧の更新間隔（時間）', 'これより古いアイテム一覧は、貼り付け後に認証済みなら裏で取り直す', '12'),
             textfield('op_path', 'op のパス', '空なら /opt/homebrew/bin/op、/usr/local/bin/op の順に探す', '', required=False,
                       placeholder='/opt/homebrew/bin/op'),

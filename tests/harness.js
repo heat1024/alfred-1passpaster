@@ -14,11 +14,14 @@ let LOG = [];
 const RESULTS = [];
 let CHOICE = -1;
 let ASKED = [];
+let HUDS = [];
 
 function generalPasteboard() { return TESTPB; }
 function frontmost() { return FRONT_SEQ.length > 1 ? FRONT_SEQ.shift() : FRONT_SEQ[0]; }
 function activate(pid) { LOG.push(['activate', pid]); }
-function spawnSelf(args) { LOG.push(['spawn', args.join(' ')]); }
+function spawnSelf(args) { LOG.push(['spawn', args.join(' '), args]); }
+function presentHud(image, seconds) { HUDS.push({w: Number(image.size.width), h: Number(image.size.height), seconds}); }
+function dones() { return LOG.filter(l => l[0] === 'spawn' && l[2][0] === 'done').map(l => l[2].slice(1)); }
 function runTrigger(name, argument) {
   const c = JSON.parse(argument);
   ASKED.push({name, nonce: c.n, title: c.t, verb: c.v, titles: c.o.map(o => o.t), kinds: c.o.map(o => o.k), raw: argument});
@@ -81,7 +84,9 @@ function run() {
   check('paste: no notification text', r.value === '', r.value);
   check('paste: item get uses --reveal', opLog().some(l => /^item get itemlogin1 --vault V1 --account ACC1 --reveal/.test(l)), opLog().join(' | '));
   check('paste: recent updated', loadRecent()[0] === LOGIN, JSON.stringify(loadRecent()));
-  check('paste: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn'), JSON.stringify(LOG));
+  check('paste: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG));
+  check('paste: completion message names the item and field, no value',
+    JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'パスワード']]) && !leaked(JSON.stringify(dones())).length, JSON.stringify(dones()));
 
   s = JSON.parse(search(''));
   check('search: empty query -> recent first, refresh last', s.items[0].arg === LOGIN && s.items[s.items.length - 1].variables.pp_act === 'refresh', JSON.stringify(s.items.map(i => i.title)));
@@ -99,6 +104,7 @@ function run() {
   check('copy: clear job scheduled with changeCount', spawned.length === 1 && spawned[0][1] === `clear 30 ${TESTPB.changeCount}`, JSON.stringify(spawned));
   check('copy: message names item, no secret', r.value && r.value.includes('GitHub (work)') && !leaked(r.value).length, r.value || r.error);
   check('copy: no keystrokes', !strokes().length, 'keystroke happened');
+  check('copy: notification instead of the completion message', !dones().length, JSON.stringify(dones()));
 
   const cc = TESTPB.changeCount;
   clearLater(0, cc);
@@ -113,10 +119,17 @@ function run() {
   const seq = LOG.filter(l => l[0] === 'keystroke' || l[0] === 'keyCode').map(l => l[0] === 'keystroke' ? `v:${l[3]}` : `key:${l[1]}`);
   check('combo: username, tab, password', JSON.stringify(seq) === JSON.stringify(['v:taro', 'key:48', 'v:DUMMY-PASS-1']), JSON.stringify(seq));
   check('combo: clipboard restored', pbText() === 'PREV2', pbText());
+  check('combo: completion message names both fields', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'ユーザー名 ⇥ パスワード']]), JSON.stringify(dones()));
 
   reset('PREV3'); act('type', 'password');
   r = attempt(() => action(LOGIN));
   check('type: keystrokes the value, clipboard untouched', strokes().length === 1 && strokes()[0][1] === 'DUMMY-PASS-1' && strokes()[0][2] === null && pbText() === 'PREV3', r.error || 'mismatch');
+  check('type: completion message', JSON.stringify(dones()) === JSON.stringify([['キー入力しました', 'GitHub (work)', 'パスワード']]), JSON.stringify(dones()));
+
+  setEnv({hud_seconds: '0'}); reset('PREV30'); act('paste', 'password');
+  r = attempt(() => action(LOGIN));
+  setEnv({hud_seconds: ''});
+  check('hud_seconds=0: pastes without a completion message', strokes().length === 1 && !dones().length, r.error || JSON.stringify(dones()));
 
   reset('PREV4'); act('combo-type', '');
   r = attempt(() => action(LOGIN));
@@ -144,6 +157,7 @@ function run() {
   r = attempt(() => action(API));
   check('ambiguous: cancel -> nothing pasted, clipboard untouched', ASKED.length === 1 && r.value === '' && !strokes().length && pbText() === 'PREV9', r.error || r.value || 'pasted');
   check('ambiguous: cancel does not touch recent', !loadRecent().includes(API), JSON.stringify(loadRecent()));
+  check('ambiguous: cancel shows no completion message', !dones().length, JSON.stringify(dones()));
 
   reset('PREV20', null, 1); act('paste', 'password');
   r = attempt(() => action(SSH));
@@ -157,6 +171,7 @@ function run() {
   check('ambiguous: one item get only', opLog().filter(l => l.startsWith('item get')).length === 1, opLog().join(' | '));
   check('ambiguous: recent updated', loadRecent()[0] === SSH, JSON.stringify(loadRecent()));
   check('ambiguous: choice file removed after use', ASKED[0] && !fm.fileExistsAtPath($(choiceFile(ASKED[0].nonce))), 'choice file left');
+  check('ambiguous: completion message names the chosen field', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'id_rsa_dummy', 'sudo パスワード']]), JSON.stringify(dones()));
 
   const OLD = '0123ABCD-0000-4000-8000-0000000000AA';
   const FRESH = '0123ABCD-0000-4000-8000-0000000000BB';
@@ -217,6 +232,7 @@ function run() {
   r = attempt(() => action(LOGIN));
   check('refocus fails: copies instead of pasting', r.value && r.value.startsWith('Editor に戻れなかったため') && pbText() === 'DUMMY-PASS-1' && !strokes().length, r.value || r.error);
   check('refocus fails: tried to activate the target', LOG.some(l => l[0] === 'activate' && l[1] === TARGET.pid), JSON.stringify(LOG));
+  check('refocus fails: notification only, no completion message', !dones().length, JSON.stringify(dones()));
 
   reset('PREV12', [TARGET, OTHER]); act('combo', '');
   r = attempt(() => action(LOGIN));
@@ -225,6 +241,7 @@ function run() {
   reset('PREV13', [TARGET, TARGET, OTHER]); act('paste', 'password');
   r = attempt(() => action(LOGIN));
   check('focus lost before cmd+v: aborted and restored', r.error && r.error.includes('中止') && pbText() === 'PREV13' && !strokes().length, (r.error || r.value) + ' / ' + pbText());
+  check('focus lost before cmd+v: no completion message', !dones().length, JSON.stringify(dones()));
 
   reset('PREV14', [ALFRED]); act('paste', 'password');
   r = attempt(() => action(LOGIN));
@@ -246,6 +263,20 @@ function run() {
   resetOpLog();
   r = attempt(() => refresh(true));
   check('refresh --if-authorized: refreshes when signed in', /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+
+  // completion message process (drawing only; presentHud is replaced)
+  HUDS = [];
+  showDone('貼り付けました', 'GitHub (work)', 'パスワード');
+  check('done: one message for hud_seconds', HUDS.length === 1 && HUDS[0].seconds === 1.5 && HUDS[0].w >= 200 && HUDS[0].h >= 48, JSON.stringify(HUDS));
+  const LONG = 'とても長いアイテム名の例 '.repeat(12);
+  showDone('キー入力しました', LONG, 'パスワード');
+  check('done: a long title fits the maximum width', HUDS.length === 2 && HUDS[1].w <= HUD_TEXT_WIDTH + 70, JSON.stringify(HUDS));
+  const line = detailLine(LONG, 'パスワード', textStyle($.NSFont.systemFontOfSize(12), $.NSColor.whiteColor));
+  check('done: the title is cut, the field name stays', line.endsWith('…  ·  パスワード') && line.length < LONG.length, line);
+  setEnv({hud_seconds: '0'});
+  showDone('貼り付けました', 'GitHub (work)', 'パスワード');
+  setEnv({hud_seconds: ''});
+  check('done: hud_seconds=0 shows nothing', HUDS.length === 2, JSON.stringify(HUDS));
 
   // Alfred side of the field choice
   const N = '0123ABCD-0000-4000-8000-00000000ABCD';

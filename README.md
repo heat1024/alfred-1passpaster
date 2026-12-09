@@ -49,6 +49,8 @@ Type `1p` followed by one or more words. Each word is matched as a substring aga
 
 **Which field is the password.** It is the field with the Password purpose. Items without such a field use their only filled concealed field. Field labels are never guessed. If this does not give exactly one filled field (an empty password, an SSH key item with both a key passphrase and a sudo password, a secure note), Alfred opens again after Touch ID with that item's fields and you choose one. Nothing is pasted if you press Esc or do not choose within 60 seconds.
 
+**Completion message.** Password prompts in a terminal often show nothing while you paste or type. After a paste or keystrokes, a small message such as 「貼り付けました」 (pasted) appears near the bottom of the screen for 1.5 seconds (`hud_seconds`), with the item title and field name. It never takes focus and clicks pass through it, so you can keep typing. Copying (⌘↩) shows a notification instead.
+
 **Item list.** Choose **アイテム一覧を更新** (refresh the item list), which is shown when the query is empty, after adding or renaming items. After a successful action, a list older than `cache_hours` is also refreshed in the background, but only if the CLI is already authorized, so this never causes a Touch ID prompt.
 
 ## Settings
@@ -60,6 +62,7 @@ Set these under **Configure Workflow…**.
 | `keyword` | `1p` | Keyword that starts a search |
 | `clear_seconds` | `30` | Seconds before a copied value (⌘↩) is cleared |
 | `restore_delay` | `0.5` | Seconds between pasting and putting the previous clipboard back. Raise it if an app pastes the old clipboard |
+| `hud_seconds` | `1.5` | Seconds the completion message stays on screen after pasting or typing. `0` turns it off |
 | `cache_hours` | `12` | Age in hours after which the item list is refreshed in the background |
 | `op_path` | empty | Path to `op`. When empty, `/opt/homebrew/bin/op` and then `/usr/local/bin/op` are used |
 
@@ -78,7 +81,7 @@ Nothing secret. The files are:
 ### How secret values are handled
 
 - They are fetched with `op item get --reveal` only when you run an action. They exist only in the memory of the `op` and `osascript` processes of that action. The `osascript` process exits right after pasting, or after at most 60 seconds while it waits for you to choose a field.
-- They are never put into Alfred variables, script arguments, notifications or the Alfred debugger. Alfred only sees item titles, field labels and IDs.
+- They are never put into Alfred variables, script arguments, notifications, the completion message or the Alfred debugger. Alfred only sees item titles, field labels and IDs.
 - They stay on the clipboard for about `restore_delay` seconds when pasting, and until `clear_seconds` when copying. A copied value is cleared only if nothing else has been copied since.
 - Clipboard entries are marked with `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType`, so clipboard managers that honour these markers do not record them. They are also marked current-host-only, so Universal Clipboard does not send them to your other devices.
 - Before every paste or keystroke, the workflow checks the frontmost app. If it is not the app that was in front when you started, for example because the Touch ID prompt took focus, nothing is pasted or typed and a notification tells you. If this happens before a single value is pasted, the value is copied instead.

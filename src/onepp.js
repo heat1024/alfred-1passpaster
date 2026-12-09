@@ -15,11 +15,14 @@ const TAB = {tab: true};
 const MAX_RESULTS = 50;
 const MAX_RECENT = 10;
 const CHOICE_WAIT = 60;
+const HUD_TEXT_WIDTH = 440;
+const STATUS_WINDOW_LEVEL = 25;
 // additional_information is the username for these categories; for notes it can be note text.
 const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
 const PURPOSE_LABELS = {USERNAME: 'ユーザー名', PASSWORD: 'パスワード', NOTES: 'メモ'};
 const SPEC_LABELS = {password: 'パスワード', username: 'ユーザー名', otp: 'ワンタイムパスワード'};
 const VERBS = {paste: '貼り付け', copy: 'コピー', type: 'キー入力', combo: 'パスワードとして使用', 'combo-type': 'パスワードとして使用'};
+const DONE = {paste: '貼り付けました', combo: '貼り付けました', type: 'キー入力しました', 'combo-type': 'キー入力しました'};
 const TYPE_LABELS = {
   CONCEALED: '秘匿フィールド', OTP: 'ワンタイムパスワード', STRING: 'テキスト', EMAIL: 'メール',
   URL: 'URL', PHONE: '電話番号', DATE: '日付', MONTH_YEAR: '年月', MENU: '選択肢', SSHKEY: 'SSH 鍵',
@@ -38,6 +41,7 @@ function run(argv) {
       case 'action': return action(arg || '');
       case 'refresh': return refresh(arg === '--if-authorized');
       case 'clear': return clearLater(argv[1], argv[2]);
+      case 'done': return showDone(argv[1] || '', argv[2] || '', argv[3] || '');
       case 'choices': return choices(conf('pp_choose', ''));
       case 'pick': return pickChoice(arg || '');
       default: return `unknown command: ${cmd}`;
@@ -62,6 +66,11 @@ function confNumber(name, fallback) {
 
 function clearSeconds() { return confNumber('clear_seconds', 30); }
 function restoreDelay() { return confNumber('restore_delay', 0.5); }
+
+function hudSeconds() {
+  const n = Number(conf('hud_seconds', '1.5'));
+  return Number.isFinite(n) && n >= 0 ? n : 1.5;
+}
 
 // ---- 1Password CLI ----
 
@@ -549,6 +558,7 @@ function action(ref) {
   if (act === 'copy') message = copy(steps[0], title, '');
   else if (act === 'paste' || act === 'combo') message = paste(target, steps, title, act === 'paste');
   else type(target, steps);
+  if (!message && hudSeconds() > 0) spawnSelf(['done', DONE[act], title, steps.filter(s => s !== TAB).map(s => s.label).join(' ⇥ ')]);
   touchRecent(ref);
   if (isStale(loadItems())) spawnSelf(['refresh', '--if-authorized']);
   return message;
@@ -630,6 +640,81 @@ function pressTab() {
   delay(0.2);
 }
 
+// ---- completion message (its own process, started after pasting or typing) ----
+
+function showDone(headline, title, fields) {
+  const seconds = hudSeconds();
+  if (headline && seconds > 0) presentHud(hudImage(headline, title, fields), seconds);
+  return '';
+}
+
+function hudImage(headline, title, fields) {
+  const screen = mainScreen();
+  const scale = (screen && Number(screen.backingScaleFactor)) || 2;
+  const headStyle = textStyle($.NSFont.boldSystemFontOfSize(15), $.NSColor.whiteColor);
+  const subStyle = textStyle($.NSFont.systemFontOfSize(12), $.NSColor.colorWithWhiteAlpha(1, 0.72));
+  const sub = detailLine(title, fields, subStyle);
+  const hs = $(headline).sizeWithAttributes(headStyle);
+  const ss = sub ? $(sub).sizeWithAttributes(subStyle) : {width: 0, height: 0};
+  const icon = 24, padX = 16, padY = 12, gap = 12, lineGap = 2;
+  const textH = Math.ceil(hs.height + (sub ? lineGap + ss.height : 0));
+  const w = Math.max(200, padX + icon + gap + Math.ceil(Math.max(hs.width, ss.width)) + padX + 2);
+  const h = padY * 2 + Math.max(icon, textH);
+  const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+    null, Math.round(w * scale), Math.round(h * scale), 8, 4, true, false, $.NSCalibratedRGBColorSpace, 0, 0);
+  $.NSGraphicsContext.saveGraphicsState;
+  $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
+  const xf = $.NSAffineTransform.transform;
+  xf.scaleBy(scale);
+  xf.concat;
+  const bg = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(0.5, 0.5, w - 1, h - 1), 12, 12);
+  $.NSColor.colorWithCalibratedRedGreenBlueAlpha(0.12, 0.12, 0.13, 0.94).setFill;
+  bg.fill;
+  $.NSColor.colorWithWhiteAlpha(1, 0.16).setStroke;
+  bg.stroke;
+  const cy = h / 2;
+  $.NSColor.colorWithCalibratedRedGreenBlueAlpha(0.19, 0.82, 0.35, 1).setFill;
+  $.NSBezierPath.bezierPathWithOvalInRect($.NSMakeRect(padX, cy - icon / 2, icon, icon)).fill;
+  const check = $.NSBezierPath.bezierPath;
+  check.moveToPoint($.NSMakePoint(padX + 6.5, cy + 0.5));
+  check.lineToPoint($.NSMakePoint(padX + 10.5, cy - 3.5));
+  check.lineToPoint($.NSMakePoint(padX + 17.5, cy + 4.5));
+  check.setLineWidth(2.4);
+  check.setLineCapStyle($.NSLineCapStyleRound);
+  check.setLineJoinStyle($.NSLineJoinStyleRound);
+  $.NSColor.whiteColor.setStroke;
+  check.stroke;
+  const tx = padX + icon + gap;
+  const top = cy + textH / 2;
+  $(headline).drawAtPointWithAttributes($.NSMakePoint(tx, top - hs.height), headStyle);
+  if (sub) $(sub).drawAtPointWithAttributes($.NSMakePoint(tx, top - hs.height - lineGap - ss.height), subStyle);
+  $.NSGraphicsContext.restoreGraphicsState;
+  rep.setSize($.NSMakeSize(w, h));
+  const image = $.NSImage.alloc.initWithSize($.NSMakeSize(w, h));
+  image.addRepresentation(rep);
+  return image;
+}
+
+function detailLine(title, fields, style) {
+  const room = HUD_TEXT_WIDTH - (fields ? $(`  ·  ${fields}`).sizeWithAttributes(style).width : 0);
+  const shortTitle = title ? fitText(title, style, Math.max(60, room)) : '';
+  return fitText([shortTitle, fields].filter(Boolean).join('  ·  '), style, HUD_TEXT_WIDTH);
+}
+
+function fitText(text, style, maxWidth) {
+  const chars = Array.from(text);
+  let s = text;
+  while (chars.length && $(s).sizeWithAttributes(style).width > maxWidth) {
+    chars.pop();
+    s = chars.join('').trimEnd() + '…';
+  }
+  return s;
+}
+
+function textStyle(font, color) {
+  return $.NSDictionary.dictionaryWithObjectsForKeys($([font, color]), $([$.NSFontAttributeName, $.NSForegroundColorAttributeName]));
+}
+
 // ---- OS primitives ----
 
 let SE = null;
@@ -656,6 +741,44 @@ function runTrigger(name, argument) {
 
 function generalPasteboard() {
   return $.NSPasteboard.generalPasteboard;
+}
+
+// Never key, never active and click-through, so typing keeps going to the app that was pasted into.
+function presentHud(image, seconds) {
+  const screen = mainScreen();
+  if (!screen) return;
+  $.NSApplication.sharedApplication.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  const area = screen.visibleFrame;
+  const size = image.size;
+  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(area.origin.x + Math.round((area.size.width - size.width) / 2), area.origin.y + Math.round(area.size.height * 0.2), size.width, size.height),
+    $.NSWindowStyleMaskBorderless | $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
+  panel.setOpaque(false);
+  panel.setBackgroundColor($.NSColor.clearColor);
+  panel.setHasShadow(true);
+  panel.setLevel(STATUS_WINDOW_LEVEL);
+  panel.setIgnoresMouseEvents(true);
+  panel.setHidesOnDeactivate(false);
+  panel.setCollectionBehavior($.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorStationary |
+    $.NSWindowCollectionBehaviorIgnoresCycle | $.NSWindowCollectionBehaviorFullScreenAuxiliary);
+  panel.setContentView($.NSImageView.imageViewWithImage(image));
+  panel.orderFrontRegardless;
+  pump(seconds);
+  for (const alpha of [0.75, 0.5, 0.25]) {
+    panel.setAlphaValue(alpha);
+    pump(0.05);
+  }
+  panel.orderOut(null);
+}
+
+function pump(seconds) {
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(Math.min(0.05, (end - Date.now()) / 1000)));
+}
+
+function mainScreen() {
+  const s = $.NSScreen.mainScreen;
+  return s.isNil() ? null : s;
 }
 
 // JXA bridges NSInteger as a string.
