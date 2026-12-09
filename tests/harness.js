@@ -15,12 +15,19 @@ const RESULTS = [];
 let CHOICE = -1;
 let ASKED = [];
 let HUDS = [];
+let SCREENS = [];
+let FRONT_WINDOW = null;
+let MOUSE = {x: 10, y: 10, w: 1, h: 1};
 
 function generalPasteboard() { return TESTPB; }
 function frontmost() { return FRONT_SEQ.length > 1 ? FRONT_SEQ.shift() : FRONT_SEQ[0]; }
 function activate(pid) { LOG.push(['activate', pid]); }
 function spawnSelf(args) { LOG.push(['spawn', args.join(' '), args]); }
-function presentHud(image, seconds) { HUDS.push({w: Number(image.size.width), h: Number(image.size.height), seconds}); }
+function presentHud(image, seconds, area) { HUDS.push({w: Number(image.size.width), h: Number(image.size.height), seconds, x: area.origin.x}); }
+function allScreens() { return SCREENS; }
+function frontWindow(pid) { return pid === TARGET.pid ? FRONT_WINDOW : null; }
+function mouseRect() { return MOUSE; }
+function rect(x, y, w, h) { return {origin: {x, y}, size: {width: w, height: h}}; }
 function dones() { return LOG.filter(l => l[0] === 'spawn' && l[2][0] === 'done').map(l => l[2].slice(1)); }
 function runTrigger(name, argument) {
   const c = JSON.parse(argument);
@@ -86,7 +93,7 @@ function run() {
   check('paste: recent updated', loadRecent()[0] === LOGIN, JSON.stringify(loadRecent()));
   check('paste: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG));
   check('paste: completion message names the item and field, no value',
-    JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'パスワード']]) && !leaked(JSON.stringify(dones())).length, JSON.stringify(dones()));
+    JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'パスワード', '4242']]) && !leaked(JSON.stringify(dones())).length, JSON.stringify(dones()));
 
   s = JSON.parse(search(''));
   check('search: empty query -> recent first, refresh last', s.items[0].arg === LOGIN && s.items[s.items.length - 1].variables.pp_act === 'refresh', JSON.stringify(s.items.map(i => i.title)));
@@ -119,12 +126,12 @@ function run() {
   const seq = LOG.filter(l => l[0] === 'keystroke' || l[0] === 'keyCode').map(l => l[0] === 'keystroke' ? `v:${l[3]}` : `key:${l[1]}`);
   check('combo: username, tab, password', JSON.stringify(seq) === JSON.stringify(['v:taro', 'key:48', 'v:DUMMY-PASS-1']), JSON.stringify(seq));
   check('combo: clipboard restored', pbText() === 'PREV2', pbText());
-  check('combo: completion message names both fields', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'ユーザー名 ⇥ パスワード']]), JSON.stringify(dones()));
+  check('combo: completion message names both fields', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'ユーザー名 ⇥ パスワード', '4242']]), JSON.stringify(dones()));
 
   reset('PREV3'); act('type', 'password');
   r = attempt(() => action(LOGIN));
   check('type: keystrokes the value, clipboard untouched', strokes().length === 1 && strokes()[0][1] === 'DUMMY-PASS-1' && strokes()[0][2] === null && pbText() === 'PREV3', r.error || 'mismatch');
-  check('type: completion message', JSON.stringify(dones()) === JSON.stringify([['キー入力しました', 'GitHub (work)', 'パスワード']]), JSON.stringify(dones()));
+  check('type: completion message', JSON.stringify(dones()) === JSON.stringify([['キー入力しました', 'GitHub (work)', 'パスワード', '4242']]), JSON.stringify(dones()));
 
   setEnv({hud_seconds: '0'}); reset('PREV30'); act('paste', 'password');
   r = attempt(() => action(LOGIN));
@@ -171,7 +178,7 @@ function run() {
   check('ambiguous: one item get only', opLog().filter(l => l.startsWith('item get')).length === 1, opLog().join(' | '));
   check('ambiguous: recent updated', loadRecent()[0] === SSH, JSON.stringify(loadRecent()));
   check('ambiguous: choice file removed after use', ASKED[0] && !fm.fileExistsAtPath($(choiceFile(ASKED[0].nonce))), 'choice file left');
-  check('ambiguous: completion message names the chosen field', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'id_rsa_dummy', 'sudo パスワード']]), JSON.stringify(dones()));
+  check('ambiguous: completion message names the chosen field', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'id_rsa_dummy', 'sudo パスワード', '4242']]), JSON.stringify(dones()));
 
   const OLD = '0123ABCD-0000-4000-8000-0000000000AA';
   const FRESH = '0123ABCD-0000-4000-8000-0000000000BB';
@@ -265,18 +272,33 @@ function run() {
   check('refresh --if-authorized: refreshes when signed in', /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
 
   // completion message process (drawing only; presentHud is replaced)
+  const S0 = {frame: rect(0, 0, 1512, 982), visibleFrame: rect(0, 0, 1512, 949), backingScaleFactor: 2};
+  const S1 = {frame: rect(1512, 46, 2560, 1440), visibleFrame: rect(1512, 135, 2560, 1351), backingScaleFactor: 2};
+  SCREENS = [S0, S1];
   HUDS = [];
-  showDone('貼り付けました', 'GitHub (work)', 'パスワード');
+  showDone('貼り付けました', 'GitHub (work)', 'パスワード', TARGET.pid);
   check('done: one message for hud_seconds', HUDS.length === 1 && HUDS[0].seconds === 1.5 && HUDS[0].w >= 200 && HUDS[0].h >= 48, JSON.stringify(HUDS));
   const LONG = 'とても長いアイテム名の例 '.repeat(12);
-  showDone('キー入力しました', LONG, 'パスワード');
+  showDone('キー入力しました', LONG, 'パスワード', TARGET.pid);
   check('done: a long title fits the maximum width', HUDS.length === 2 && HUDS[1].w <= HUD_TEXT_WIDTH + 70, JSON.stringify(HUDS));
   const line = detailLine(LONG, 'パスワード', textStyle($.NSFont.systemFontOfSize(12), $.NSColor.whiteColor));
   check('done: the title is cut, the field name stays', line.endsWith('…  ·  パスワード') && line.length < LONG.length, line);
   setEnv({hud_seconds: '0'});
-  showDone('貼り付けました', 'GitHub (work)', 'パスワード');
+  showDone('貼り付けました', 'GitHub (work)', 'パスワード', TARGET.pid);
   setEnv({hud_seconds: ''});
   check('done: hud_seconds=0 shows nothing', HUDS.length === 2, JSON.stringify(HUDS));
+  const shownAt = (win, mouse) => {
+    FRONT_WINDOW = win;
+    MOUSE = mouse || {x: 10, y: 10, w: 1, h: 1};
+    showDone('貼り付けました', 'x', 'y', TARGET.pid);
+    return HUDS[HUDS.length - 1].x;
+  };
+  check('done: on the screen of the window that was pasted into', shownAt({X: 1886, Y: -363, Width: 2019, Height: 1004}) === 1512, JSON.stringify(HUDS));
+  check('done: a window across two screens -> the screen with the larger part', shownAt({X: 1000, Y: 100, Width: 800, Height: 600}) === 0, JSON.stringify(HUDS));
+  check('done: no window -> the screen under the mouse', shownAt(null, {x: 2000, y: 500, w: 1, h: 1}) === 1512, JSON.stringify(HUDS));
+  check('done: nothing matches -> the primary screen', shownAt(null, {x: -5000, y: 0, w: 1, h: 1}) === 0, JSON.stringify(HUDS));
+  SCREENS = [S1];
+  check('done: a single screen is used as it is', shownAt(null) === 1512, JSON.stringify(HUDS));
 
   // Alfred side of the field choice
   const N = '0123ABCD-0000-4000-8000-00000000ABCD';

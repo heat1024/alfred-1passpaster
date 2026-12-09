@@ -41,7 +41,7 @@ function run(argv) {
       case 'action': return action(arg || '');
       case 'refresh': return refresh(arg === '--if-authorized');
       case 'clear': return clearLater(argv[1], argv[2]);
-      case 'done': return showDone(argv[1] || '', argv[2] || '', argv[3] || '');
+      case 'done': return showDone(argv[1] || '', argv[2] || '', argv[3] || '', Number(argv[4]) || 0);
       case 'choices': return choices(conf('pp_choose', ''));
       case 'pick': return pickChoice(arg || '');
       default: return `unknown command: ${cmd}`;
@@ -558,7 +558,9 @@ function action(ref) {
   if (act === 'copy') message = copy(steps[0], title, '');
   else if (act === 'paste' || act === 'combo') message = paste(target, steps, title, act === 'paste');
   else type(target, steps);
-  if (!message && hudSeconds() > 0) spawnSelf(['done', DONE[act], title, steps.filter(s => s !== TAB).map(s => s.label).join(' ⇥ ')]);
+  if (!message && hudSeconds() > 0) {
+    spawnSelf(['done', DONE[act], title, steps.filter(s => s !== TAB).map(s => s.label).join(' ⇥ '), String(target.pid)]);
+  }
   touchRecent(ref);
   if (isStale(loadItems())) spawnSelf(['refresh', '--if-authorized']);
   return message;
@@ -642,15 +644,44 @@ function pressTab() {
 
 // ---- completion message (its own process, started after pasting or typing) ----
 
-function showDone(headline, title, fields) {
+function showDone(headline, title, fields, pid) {
   const seconds = hudSeconds();
-  if (headline && seconds > 0) presentHud(hudImage(headline, title, fields), seconds);
+  const screen = headline && seconds > 0 ? hudScreen(pid) : null;
+  if (screen) presentHud(hudImage(headline, title, fields, Number(screen.backingScaleFactor) || 2), seconds, screen.visibleFrame);
   return '';
 }
 
-function hudImage(headline, title, fields) {
-  const screen = mainScreen();
-  const scale = (screen && Number(screen.backingScaleFactor)) || 2;
+// The screen with the window that was pasted into; NSScreen.mainScreen stays on the primary display here.
+function hudScreen(pid) {
+  const screens = allScreens();
+  if (screens.length < 2) return screens[0] || null;
+  const frames = screens.map(s => s.frame);
+  const win = frontWindow(pid);
+  let n = win ? largestOverlap(frames, cocoaRect(win, frames[0])) : -1;
+  if (n < 0) n = largestOverlap(frames, mouseRect());
+  return screens[Math.max(n, 0)];
+}
+
+// Window bounds start at the top left of the primary display; screen frames start at its bottom left.
+function cocoaRect(b, primary) {
+  return {x: b.X, y: primary.size.height - b.Y - b.Height, w: b.Width, h: b.Height};
+}
+
+function largestOverlap(frames, r) {
+  let best = -1;
+  let most = 0;
+  frames.forEach((f, n) => {
+    const w = Math.min(r.x + r.w, f.origin.x + f.size.width) - Math.max(r.x, f.origin.x);
+    const h = Math.min(r.y + r.h, f.origin.y + f.size.height) - Math.max(r.y, f.origin.y);
+    if (w > 0 && h > 0 && w * h > most) {
+      best = n;
+      most = w * h;
+    }
+  });
+  return best;
+}
+
+function hudImage(headline, title, fields, scale) {
   const headStyle = textStyle($.NSFont.boldSystemFontOfSize(15), $.NSColor.whiteColor);
   const subStyle = textStyle($.NSFont.systemFontOfSize(12), $.NSColor.colorWithWhiteAlpha(1, 0.72));
   const sub = detailLine(title, fields, subStyle);
@@ -744,11 +775,8 @@ function generalPasteboard() {
 }
 
 // Never key, never active and click-through, so typing keeps going to the app that was pasted into.
-function presentHud(image, seconds) {
-  const screen = mainScreen();
-  if (!screen) return;
+function presentHud(image, seconds, area) {
   $.NSApplication.sharedApplication.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-  const area = screen.visibleFrame;
   const size = image.size;
   const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(area.origin.x + Math.round((area.size.width - size.width) / 2), area.origin.y + Math.round(area.size.height * 0.2), size.width, size.height),
@@ -776,9 +804,25 @@ function pump(seconds) {
   while (Date.now() < end) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(Math.min(0.05, (end - Date.now()) / 1000)));
 }
 
-function mainScreen() {
-  const s = $.NSScreen.mainScreen;
-  return s.isNil() ? null : s;
+function allScreens() {
+  const list = $.NSScreen.screens;
+  return Array.from({length: Number(list.count)}, (_, n) => list.objectAtIndex(n));
+}
+
+// Bounds need no screen recording permission; only window titles do.
+function frontWindow(pid) {
+  if (!pid) return null;
+  ObjC.import('CoreGraphics');
+  const list = ObjC.deepUnwrap(ObjC.castRefToObject(
+    $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0))) || [];
+  const w = list.find(x => x.kCGWindowOwnerPID === pid && x.kCGWindowLayer < STATUS_WINDOW_LEVEL && x.kCGWindowAlpha > 0 &&
+    x.kCGWindowBounds.Width >= 100 && x.kCGWindowBounds.Height >= 50);
+  return w ? w.kCGWindowBounds : null;
+}
+
+function mouseRect() {
+  const p = $.NSEvent.mouseLocation;
+  return {x: p.x - 0.5, y: p.y - 0.5, w: 1, h: 1};
 }
 
 // JXA bridges NSInteger as a string.

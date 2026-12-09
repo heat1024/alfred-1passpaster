@@ -49,7 +49,7 @@ Type `1p` followed by one or more words. Each word is matched as a substring aga
 
 **Which field is the password.** It is the field with the Password purpose. Items without such a field use their only filled concealed field. Field labels are never guessed. If this does not give exactly one filled field (an empty password, an SSH key item with both a key passphrase and a sudo password, a secure note), Alfred opens again after Touch ID with that item's fields and you choose one. Nothing is pasted if you press Esc or do not choose within 60 seconds.
 
-**Completion message.** Password prompts in a terminal often show nothing while you paste or type. After a paste or keystrokes, a small message such as 「貼り付けました」 (pasted) appears near the bottom of the screen for 1.5 seconds (`hud_seconds`), with the item title and field name. It never takes focus and clicks pass through it, so you can keep typing. Copying (⌘↩) shows a notification instead.
+**Completion message.** Password prompts in a terminal often show nothing while you paste or type. After a paste or keystrokes, a small message such as 「貼り付けました」 (pasted) appears near the bottom of the screen for 1.5 seconds (`hud_seconds`), with the item title and field name. With several displays it appears on the one that holds the window you pasted into. It never takes focus and clicks pass through it, so you can keep typing. Copying (⌘↩) shows a notification instead.
 
 **Item list.** Choose **アイテム一覧を更新** (refresh the item list), which is shown when the query is empty, after adding or renaming items. After a successful action, a list older than `cache_hours` is also refreshed in the background, but only if the CLI is already authorized, so this never causes a Touch ID prompt.
 
