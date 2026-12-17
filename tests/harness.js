@@ -343,16 +343,18 @@ function run() {
   state('two-accounts', false); refresh('');
 
   // opened with the keyword: the search is open at once, the check follows when typing pauses
+  const unchanged = seconds => look('git', {pp_query: 'git', pp_time: String(Date.now())}, seconds);
+  const rest = (rerun, most) => rerun <= most && rerun > most - 0.3;
   let v = look('');
-  check('keyword: results come at once without op', v.quiet && v.first.arg === LOGIN && v.rerun === TYPING_PAUSE, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  check('keyword: results come at once without op', v.quiet && v.first.arg === LOGIN && rest(v.rerun, TYPING_PAUSE), JSON.stringify([v.rerun, TRIGGERS, opLog()]));
   v = look('git', v.variables, 0.1);
-  check('keyword: nothing is asked while typing', v.quiet && v.first.title === 'GitHub (work)' && v.rerun === TYPING_PAUSE, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
-  const typed = v.variables;
-  v = look('git', typed, 0.2);
-  check('keyword: a run with the same text before the pause is over asks nothing', v.quiet && v.rerun === TYPING_PAUSE, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  check('keyword: nothing is asked while typing', v.quiet && v.first.title === 'GitHub (work)' && rest(v.rerun, TYPING_PAUSE), JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  v = unchanged(0.2);
+  check('keyword: a run with the same text before the pause is over asks nothing', v.quiet && rest(v.rerun, TYPING_PAUSE - 0.2), JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  check('keyword: the next run comes no sooner than Alfred allows', unchanged(TYPING_PAUSE - 0.09).rerun === 0.1, unchanged(TYPING_PAUSE - 0.09).rerun);
   v = look('git', v.variables, 0.3);
   check('keyword: the pause counts from the last change of the text', !v.quiet && TRIGGERS.length === 1, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
-  v = look('git', typed, 0.5);
+  v = unchanged(0.5);
   check('keyword: pause while signed in -> new item list in the background, results stay', JSON.stringify(TRIGGERS) === '[["update","git"]]' && v.first.title === 'GitHub (work)' && v.rerun === 0.5, JSON.stringify([v.rerun, TRIGGERS]));
   const leaveOpen = () => {
     const calls = [];
@@ -366,7 +368,16 @@ function run() {
   let calls = leaveOpen();
   check('keyword: a search that stays open is checked only once', calls === 'update', calls);
   state('whoami-fail', true);
-  v = look('git', typed, 0.5);
+  v = unchanged(0.5);
+  check('keyword: short pause while not signed in -> the search stays open', !TRIGGERS.length && v.first.title === 'GitHub (work)' && rest(v.rerun, PROMPT_PAUSE - 0.5), JSON.stringify([v.rerun, TRIGGERS, v.first.title]));
+  const paused = v.variables;
+  v = look('gith', paused, 0.6);
+  check('keyword: typing on after a short pause starts the pause again', v.quiet && rest(v.rerun, TYPING_PAUSE), JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  state('whoami-fail', false);
+  v = look('git', paused, 0.6);
+  check('keyword: signed in by then -> no Touch ID', JSON.stringify(TRIGGERS) === '[["update","git"]]' && v.first.title === 'GitHub (work)', JSON.stringify([v.rerun, TRIGGERS]));
+  state('whoami-fail', true);
+  v = look('git', paused, 0.6);
   check('keyword: pause while not signed in -> Touch ID, then the search opens again with the same text',
     JSON.stringify(TRIGGERS) === '[["open","git"]]' && v.items.length === 1 && v.first.valid === false && v.first.title.includes('認証') && !v.rerun, JSON.stringify([v.rerun, TRIGGERS, v.items]));
   v = look('gith', v.variables);

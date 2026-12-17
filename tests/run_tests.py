@@ -143,11 +143,14 @@ def workflow_tests(work):
     age = age_after_action(11)
     report('workflow: a recent item list is kept after an action', age > 10.9, f'{age:.1f} hours old')
 
-    authorize, update = objects[build.AUTHORIZE], objects[build.UPDATE]
+    hide, authorize, update = objects[build.HIDE], objects[build.AUTHORIZE], objects[build.UPDATE]
     triggers = {o['config']['triggerid']: o['uid'] for o in objects.values() if o['type'] == 'alfred.workflow.trigger.external'}
     report('workflow: the hotkey and the keyword authorize before the search opens',
-           after[build.HOTKEY] == after[triggers['open']] == [authorize] and after[build.AUTHORIZE] == [objects[build.OPENVARS], update]
-           and after[build.OPENVARS] == [objects[build.ITEMS]], after[build.HOTKEY])
+           after[build.HIDE] == [authorize] and after[build.AUTHORIZE] == [objects[build.OPENVARS], update]
+           and after[build.OPENVARS] == [objects[build.ITEMS]], after[build.HIDE])
+    report('workflow: an open search closes before Touch ID',
+           after[build.HOTKEY] == after[triggers['open']] == [hide] and hide['type'] == 'alfred.workflow.utility.hidealfred'
+           and hide['config'] == {'unstackview': False}, after[build.HOTKEY])
     report('workflow: the search knows that it was opened by Alfred',
            objects[build.OPENVARS]['config'] == {'argument': '', 'passthroughargument': True, 'variables': {'pp_opened': '1'}}, objects[build.OPENVARS])
     report('workflow: the update in the background shows nothing', after[triggers['update']] == [update] and not after[build.UPDATE], after[build.UPDATE])
