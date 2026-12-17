@@ -19,6 +19,10 @@ const CHOICE_WAIT = 60;
 const HUD_TEXT_WIDTH = 440;
 const STATUS_WINDOW_LEVEL = 25;
 const FOCUS_TRIES = 40;
+// 1Password holds the keyboard for 0.12 s after the approval; a window opened in that time could lose it.
+const PROMPT_CLOSES = 0.2;
+const TYPING_PAUSE = 0.4;
+const UPDATE_WAIT = 5;
 // additional_information is the username for these categories; for notes it can be note text.
 const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
 const PURPOSE_LABELS = {USERNAME: 'ユーザー名', PASSWORD: 'パスワード', NOTES: 'メモ'};
@@ -41,7 +45,8 @@ function run(argv) {
       case 'search': return search(arg || '');
       case 'fields': return fields(conf('pp_ref', ''));
       case 'action': return action(arg || '');
-      case 'refresh': return refresh(arg === '--if-authorized');
+      case 'authorize': return authorize();
+      case 'refresh': return refresh(arg || '');
       case 'clear': return clearLater(argv[1], argv[2]);
       case 'done': return showDone(argv[1] || '', argv[2] || '', argv[3] || '', Number(argv[4]) || 0);
       case 'choices': return choices(conf('pp_choose', ''));
@@ -84,16 +89,21 @@ function opPath() {
   return found;
 }
 
-function op(args, raw, meanwhile) {
+function startOp(args, out, err) {
   const task = $.NSTask.alloc.init;
-  const out = $.NSPipe.pipe;
-  const err = $.NSPipe.pipe;
   task.setExecutableURL($.NSURL.fileURLWithPath($(opPath())));
-  task.setArguments($(raw ? args : args.concat(['--format', 'json'])));
+  task.setArguments($(args));
   task.setStandardInput($.NSFileHandle.fileHandleWithNullDevice);
   task.setStandardOutput(out);
   task.setStandardError(err);
   if (!task.launchAndReturnError(null)) throw new UserError('op を起動できませんでした');
+  return task;
+}
+
+function op(args, raw, meanwhile) {
+  const out = $.NSPipe.pipe;
+  const err = $.NSPipe.pipe;
+  const task = startOp(raw ? args : args.concat(['--format', 'json']), out, err);
   if (meanwhile) {
     try { meanwhile(); } catch (e) {}
   }
@@ -127,13 +137,36 @@ function splitRef(ref) {
   return parts;
 }
 
+function signedIn(account) {
+  try { op(['whoami'].concat(account ? ['--account', account] : [])); } catch (e) { return false; }
+  return true;
+}
+
+// op is authorized per account. With several accounts, the item used last decides which one is asked for.
+function lastAccount() {
+  return String(loadRecent()[0] || '').split(':')[0];
+}
+
+// Asks for Touch ID and returns once it is approved or refused; the op command that asks would take two more seconds.
+function authorize() {
+  const account = lastAccount();
+  if (signedIn(account)) return '';
+  const target = frontmost();
+  const nul = $.NSFileHandle.fileHandleWithNullDevice;
+  const task = startOp(['vault', 'list'].concat(account ? ['--account', account] : []), nul, nul);
+  while (task.isRunning && !signedIn(account)) pump(0.1);
+  pump(PROMPT_CLOSES);
+  if (target) focus(target);
+  return '';
+}
+
 // ---- item list cache (titles and other non-secret metadata only) ----
 
-function refresh(onlyIfAuthorized) {
-  if (onlyIfAuthorized) {
-    try { op(['whoami']); } catch (e) { return ''; }
-  }
+// In the background Alfred has to start this: op treats a process whose parent has exited as not signed in.
+function refresh(condition) {
+  if (condition === '--if-stale' && !isStale(loadItems())) return '';
   const accounts = op(['account', 'list']);
+  if (condition && !accounts.every(a => signedIn(a.account_uuid))) return '';
   const hosts = {};
   const items = [];
   for (const account of accounts) {
@@ -202,14 +235,18 @@ function writePrivateJson(path, value) {
 
 function search(query) {
   const cache = loadItems();
-  if (!cache) return alfred([refreshResult(null)]);
+  const {variables, rerun, waiting, since} = openSearch(query);
+  const updating = since > (cache ? cache.updated : 0) && Date.now() - since < UPDATE_WAIT * 1000;
+  const show = items => alfred(items, {variables, rerun: updating && (query || !cache) ? 0.5 : rerun});
+  if (waiting) return alfred([waitingResult()], {variables});
+  if (!cache) return show([refreshResult(null)]);
   const recent = loadRecent();
   const multi = cache.accounts > 1;
   const words = norm(query).split(/\s+/).filter(Boolean);
   if (!words.length) {
     const byRef = new Map(cache.items.map(e => [refOf(e), e]));
     const results = recent.map(r => byRef.get(r)).filter(Boolean).map(e => itemResult(e, multi));
-    return alfred(results.concat([refreshResult(cache)]));
+    return show(results.concat([refreshResult(cache)]));
   }
   const recentRank = new Map(recent.map((r, n) => [r, n]));
   const scored = [];
@@ -221,7 +258,32 @@ function search(query) {
   }
   scored.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2].t.localeCompare(y[2].t));
   const results = scored.slice(0, MAX_RESULTS).map(([, , e]) => itemResult(e, multi));
-  return alfred(results.length ? results : [notFoundResult(query, cache)]);
+  return show(results.length ? results : [notFoundResult(query, cache, updating)]);
+}
+
+// Authorizes op if needed and gets a new item list. For the hotkey, Alfred does this before the search opens (pp_opened).
+// For the keyword the search is already open and Touch ID would take the focus, so this waits for a pause in typing.
+function openSearch(query) {
+  const now = Date.now();
+  const since = Number(conf('pp_since', 0)) || (conf('pp_opened', '') ? now : 0);
+  if (since) return {since, variables: {pp_since: String(since)}};
+  const typed = conf('pp_query', '') === query ? Number(conf('pp_time', now)) : now;
+  if (now - typed < TYPING_PAUSE * 1000) {
+    return {since: 0, variables: {pp_query: query, pp_time: String(typed)}, rerun: TYPING_PAUSE};
+  }
+  const authorized = signedIn(lastAccount());
+  let waiting = !authorized;
+  try { runTrigger(authorized ? 'update' : 'open', query); } catch (e) { waiting = false; }
+  return {since: now, variables: {pp_since: String(now)}, waiting};
+}
+
+function waitingResult() {
+  return {
+    title: '1Password の認証を待っています',
+    subtitle: 'Touch ID で認証すると、検索を続けられます',
+    valid: false,
+    icon: {path: CORE_ICONS + 'LockedIcon.icns'},
+  };
 }
 
 function norm(s) {
@@ -299,10 +361,12 @@ function refreshResult(cache) {
   };
 }
 
-function notFoundResult(query, cache) {
+function notFoundResult(query, cache, updating) {
   return Object.assign(refreshResult(cache), {
     title: `「${query}」に一致するアイテムはありません`,
-    subtitle: `↩ アイテム一覧を更新します（${cache.items.length} 件  ·  ${ago(cache.updated)}に取得）`,
+    subtitle: updating ? 'アイテム一覧を更新しています…'
+      : `↩ アイテム一覧を更新します（${cache.items.length} 件  ·  ${ago(cache.updated)}に取得）`,
+    valid: !updating,
   });
 }
 
@@ -313,8 +377,8 @@ function ago(ms) {
   return `${Math.round(min / 1440)} 日前`;
 }
 
-function alfred(items) {
-  return JSON.stringify({items});
+function alfred(items, session) {
+  return JSON.stringify(Object.assign({items}, session));
 }
 
 // ---- Script Filter: fields of one item (values are never output) ----
@@ -590,7 +654,6 @@ function action(ref) {
     done();
   }
   touchRecent(ref);
-  if (isStale(loadItems())) spawnSelf(['refresh', '--if-authorized']);
   return message;
 }
 

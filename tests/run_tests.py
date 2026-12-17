@@ -9,6 +9,9 @@ import tempfile
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(TESTS))
+import build  # noqa: E402
+
 SRC = os.path.join(TESTS, '..', 'src', 'onepp.js')
 FIXTURES = os.path.join(TESTS, 'fixtures')
 SECRETS = ['DUMMY-PASS-1', 'DUMMY-PIN-9', 'DUMMYOTPSECRET', '123456', 'DUMMY-NOTE', 'DUMMY-CRED-A', 'DUMMY-CRED-B',
@@ -28,6 +31,7 @@ def env_for(work, **extra):
     state = os.path.join(work, 'op-state')
     os.makedirs(state, exist_ok=True)
     env = dict(os.environ, op_path=os.path.join(TESTS, 'fake-op'), FAKE_OP_FIXTURES=FIXTURES, FAKE_OP_STATE=state,
+               FAKE_OP_APP_PID=str(os.getpid()),
                alfred_workflow_cache=os.path.join(work, 'cache'), alfred_workflow_data=os.path.join(work, 'data'),
                restore_delay='0.05', choice_wait='0.3')
     env.update(extra)
@@ -110,8 +114,73 @@ def cli_tests(work):
     report('cli done with hud_seconds=0 shows nothing', out == '' and not err, out + err)
 
 
+def workflow_tests(work):
+    """The scripts of the workflow in the order Alfred runs them, started by this process in place of Alfred."""
+    info, env = build.info(), env_for(work)
+    objects = {o['uid']: o for o in info['objects']}
+    after = {o: [objects[c['destinationuid']] for c in info['connections'].get(o, [])] for o in objects}
+
+    def alfred(o, query=''):
+        return subprocess.run(['/bin/bash', '-c', o['config']['script'], 'bash', query], cwd=os.path.dirname(SRC), env=env,
+                              capture_output=True, text=True, check=True).stdout
+
+    scripts = [o for o in after[build.RUN] if o['type'] == 'alfred.workflow.action.script']
+    report('workflow: an action ends in the notification', objects[build.NOTIFY] in after[build.RUN], after[build.RUN])
+    report('workflow: the refresh after an action shows nothing', scripts and all(not after[o['uid']] for o in scripts), scripts)
+    osa(SRC, ['refresh'], env)
+    items = os.path.join(work, 'cache', 'items.json')
+    cache = json.load(open(items))
+
+    def age_after_action(hours):
+        with open(items, 'w') as f:
+            json.dump(dict(cache, updated=(time.time() - hours * 3600) * 1000), f)
+        for o in scripts:
+            alfred(o)
+        return (time.time() - json.load(open(items))['updated'] / 1000) / 3600
+
+    age = age_after_action(13)
+    report('workflow: an old item list is refreshed after an action', age < 0.1, f'{age:.1f} hours old')
+    age = age_after_action(11)
+    report('workflow: a recent item list is kept after an action', age > 10.9, f'{age:.1f} hours old')
+
+    authorize, update = objects[build.AUTHORIZE], objects[build.UPDATE]
+    triggers = {o['config']['triggerid']: o['uid'] for o in objects.values() if o['type'] == 'alfred.workflow.trigger.external'}
+    report('workflow: the hotkey and the keyword authorize before the search opens',
+           after[build.HOTKEY] == after[triggers['open']] == [authorize] and after[build.AUTHORIZE] == [objects[build.OPENVARS], update]
+           and after[build.OPENVARS] == [objects[build.ITEMS]], after[build.HOTKEY])
+    report('workflow: the search knows that it was opened by Alfred',
+           objects[build.OPENVARS]['config'] == {'argument': '', 'passthroughargument': True, 'variables': {'pp_opened': '1'}}, objects[build.OPENVARS])
+    report('workflow: the update in the background shows nothing', after[triggers['update']] == [update] and not after[build.UPDATE], after[build.UPDATE])
+    report('workflow: a second hotkey press waits for the first', authorize['config']['concurrently'] is False, authorize)
+    report('workflow: no trigger can be called from a web page', not any(objects[u]['config']['availableviaurlhandler'] for u in triggers.values()), triggers)
+
+    log, locked = (os.path.join(work, 'op-state', n) for n in ('op.log', 'whoami-fail'))
+    text = 'it\'s "a" $HOME `b` \\ 日本語 %s'
+    open(log, 'w').close()
+    out = alfred(authorize, text)
+    report('workflow: signed in -> one quick check, the text is passed on', out == text and open(log).read().split() == ['whoami'], out + open(log).read())
+    open(locked, 'w').close()
+    t0 = time.time()
+    out = alfred(authorize, text)
+    elapsed = time.time() - t0
+    report('workflow: not signed in -> Touch ID, the text is passed on', out == text and not os.path.exists(locked) and elapsed < 1.8, f'{out} {elapsed:.1f} s')
+    print(f'     approval in the fake op after 0.5 s, the search can open after {elapsed:.1f} s')
+    for name in ('whoami-fail', 'refuse'):
+        open(os.path.join(work, 'op-state', name), 'w').close()
+    open(log, 'w').close()
+    out = alfred(authorize, text)
+    alfred(update)
+    calls = [l for l in open(log).read().splitlines() if not l.startswith(('whoami', 'account list'))]
+    report('workflow: Touch ID refused -> the search still opens, nothing asks again', out == text and calls == ['vault list'], out + str(calls))
+    for name in ('whoami-fail', 'refuse'):
+        os.remove(os.path.join(work, 'op-state', name))
+    before = json.load(open(items))['updated']
+    alfred(update)
+    report('workflow: opening gets a new item list even if the old one is recent', json.load(open(items))['updated'] > before, before)
+
+
 def main():
-    for suite in (harness_tests, native_tests, cli_tests):
+    for suite in (harness_tests, native_tests, cli_tests, workflow_tests):
         with tempfile.TemporaryDirectory(prefix='onepp-test-') as work:
             suite(work)
     print('FAILED: %d' % failures if failures else 'all passed')

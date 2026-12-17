@@ -15,6 +15,7 @@ const RESULTS = [];
 let CHOICE = -1;
 let ASKED = [];
 let HUDS = [];
+let TRIGGERS = [];
 let SCREENS = [];
 let FRONT_WINDOW = null;
 let MOUSE = {x: 10, y: 10, w: 1, h: 1};
@@ -32,6 +33,7 @@ function mouseRect() { return MOUSE; }
 function rect(x, y, w, h) { return {origin: {x, y}, size: {width: w, height: h}}; }
 function dones() { return LOG.filter(l => l[0] === 'spawn' && l[2][0] === 'done').map(l => l[2].slice(1)); }
 function runTrigger(name, argument) {
+  if (name !== 'choose') { TRIGGERS.push([name, argument]); return; }
   const c = JSON.parse(argument);
   ASKED.push({name, nonce: c.n, title: c.t, verb: c.v, titles: c.o.map(o => o.t), kinds: c.o.map(o => o.k), raw: argument});
   if (CHOICE !== -1) { setEnv({pp_choice: String(CHOICE)}); pickChoice(c.n); }
@@ -57,6 +59,21 @@ function opLog() {
   const s = $.NSString.stringWithContentsOfFileEncodingError($(ENV.FAKE_OP_STATE + '/op.log'), $.NSUTF8StringEncoding, null);
   return s.isNil() ? [] : s.js.trim().split('\n').filter(Boolean);
 }
+function state(name, on) {
+  const path = $(`${ENV.FAKE_OP_STATE}/${name}`);
+  if (on) $('').writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null);
+  else fm.removeItemAtPathError(path, null);
+}
+// One run of the search. session holds the variables Alfred passes back in, age how long ago the last run was.
+function look(query, session, age) {
+  const before = Object.assign({pp_opened: '', pp_since: '', pp_query: '', pp_time: ''}, session);
+  if (age) ['pp_time', 'pp_since'].forEach(k => { if (before[k]) before[k] = String(before[k] - age * 1000); });
+  setEnv(before);
+  TRIGGERS = []; resetOpLog();
+  const out = JSON.parse(search(query));
+  setEnv({pp_opened: '', pp_since: '', pp_query: '', pp_time: ''});
+  return Object.assign(out, {quiet: !TRIGGERS.length && !opLog().length, first: out.items[0]});
+}
 function resetOpLog() { $('').writeToFileAtomicallyEncodingError($(ENV.FAKE_OP_STATE + '/op.log'), true, $.NSUTF8StringEncoding, null); }
 function reset(clip, front, choice) {
   if (clip !== null) setClip(clip);
@@ -66,7 +83,7 @@ function act(a, field) { setEnv({pp_act: a, pp_field: field, pp_title: 'GitHub (
 
 function run() {
   resetOpLog();
-  check('refresh: message', /^5 件/.test(refresh(false)), 'unexpected message');
+  check('refresh: message', /^5 件/.test(refresh('')), 'unexpected message');
   check('refresh: keeps the sign-in address of each account', JSON.stringify(loadItems().hosts) === '{"ACC1":"example.1password.com"}', JSON.stringify(loadItems().hosts));
 
   // search
@@ -98,7 +115,6 @@ function run() {
   check('paste: no notification text', r.value === '', r.value);
   check('paste: item get uses --reveal', opLog().some(l => /^item get itemlogin1 --vault V1 --account ACC1 --reveal/.test(l)), opLog().join(' | '));
   check('paste: recent updated', loadRecent()[0] === LOGIN, JSON.stringify(loadRecent()));
-  check('paste: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG));
   check('paste: completion message names the item and field, no value',
     JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'パスワード', '4242']]) && !leaked(JSON.stringify(dones())).length, JSON.stringify(dones()));
 
@@ -184,7 +200,6 @@ function run() {
   check('link: System Events is awake before the app check although op does not run', order() === 'front wake pump front pump front keystroke done wait', order());
   check('link: previous clipboard restored', pbText() === 'PREV40', pbText());
   check('link: completion message names the item and the link', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'プライベートリンク', '4242']]), JSON.stringify(dones()));
-  check('link: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
 
   const withHosts = loadItems();
   writePrivateJson(ITEMS_FILE, Object.assign({}, withHosts, {hosts: undefined}));
@@ -193,7 +208,8 @@ function run() {
   check('link: item list from an older version -> op --share-link',
     strokes().length === 1 && strokes()[0][3] === LINK && JSON.stringify(opLog()) === JSON.stringify(['item get itemlogin1 --vault V1 --account ACC1 --share-link']),
     r.error || opLog().join(' | '));
-  check('link: item list from an older version is refreshed in the background', LOG.some(l => l[0] === 'spawn' && l[1] === 'refresh --if-authorized'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+  r = attempt(() => refresh('--if-stale'));
+  check('link: item list from an older version counts as stale', /件/.test(r.value || '') && JSON.stringify(loadItems().hosts) === JSON.stringify(withHosts.hosts), r.error || JSON.stringify(loadItems().hosts));
   writePrivateJson(ITEMS_FILE, withHosts);
 
   // no single password field: ask which field to use
@@ -296,22 +312,103 @@ function run() {
   r = attempt(() => action(LOGIN));
   check('Alfred still frontmost: refused before calling op', r.error && r.error.includes('特定できません') && !opLog().length, r.error || opLog().join(' | '));
 
-  // background refresh
+  // refresh --if-stale, which Alfred starts after an action
+  resetOpLog();
+  r = attempt(() => refresh('--if-stale'));
+  check('refresh --if-stale: a recent list is kept without calling op', r.value === '' && !opLog().length, r.error || r.value + opLog().join(' | '));
   const cache = loadItems();
   cache.updated = Date.now() - 13 * 3600 * 1000;
   writePrivateJson(ITEMS_FILE, cache);
   reset('PREV15'); act('paste', 'password');
   r = attempt(() => action(LOGIN));
-  check('stale cache: background refresh after a successful paste', LOG.some(l => l[0] === 'spawn' && l[1] === 'refresh --if-authorized'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+  check('stale cache: the action leaves the refresh to Alfred', !r.error && !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh') && !opLog().some(l => l.startsWith('item list')), r.error || order());
 
-  $('').writeToFileAtomicallyEncodingError($(ENV.FAKE_OP_STATE + '/whoami-fail'), true, $.NSUTF8StringEncoding, null);
-  resetOpLog();
-  r = attempt(() => refresh(true));
-  check('refresh --if-authorized: skipped when not signed in', r.value === '' && !opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
-  fm.removeItemAtPathError($(ENV.FAKE_OP_STATE + '/whoami-fail'), null);
-  resetOpLog();
-  r = attempt(() => refresh(true));
-  check('refresh --if-authorized: refreshes when signed in', /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+  for (const option of ['--if-stale', '--if-authorized']) {
+    state('whoami-fail', true);
+    resetOpLog();
+    r = attempt(() => refresh(option));
+    check(`refresh ${option}: skipped when not signed in`, r.value === '' && !opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+    state('whoami-fail', false);
+    resetOpLog();
+    r = attempt(() => refresh(option));
+    check(`refresh ${option}: refreshes when signed in`, /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+  }
+  state('two-accounts', true); state('whoami-fail-ACC2', true); resetOpLog();
+  const single = JSON.stringify(loadItems());
+  r = attempt(() => refresh('--if-authorized'));
+  check('refresh in the background: never asks for a second account', r.value === '' && !opLog().some(l => l.startsWith('item list')) && JSON.stringify(loadItems()) === single, r.error || opLog().join(' | '));
+  state('whoami-fail-ACC2', false);
+  r = attempt(() => refresh('--if-authorized'));
+  check('refresh in the background: both accounts authorized -> both lists', /^10 件/.test(r.value || '') && loadItems().accounts === 2, r.error || r.value);
+  state('two-accounts', false); refresh('');
+
+  // opened with the keyword: the search is open at once, the check follows when typing pauses
+  let v = look('');
+  check('keyword: results come at once without op', v.quiet && v.first.arg === LOGIN && v.rerun === TYPING_PAUSE, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  v = look('git', v.variables, 0.1);
+  check('keyword: nothing is asked while typing', v.quiet && v.first.title === 'GitHub (work)' && v.rerun === TYPING_PAUSE, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  const typed = v.variables;
+  v = look('git', typed, 0.2);
+  check('keyword: a run with the same text before the pause is over asks nothing', v.quiet && v.rerun === TYPING_PAUSE, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  v = look('git', v.variables, 0.3);
+  check('keyword: the pause counts from the last change of the text', !v.quiet && TRIGGERS.length === 1, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  v = look('git', typed, 0.5);
+  check('keyword: pause while signed in -> new item list in the background, results stay', JSON.stringify(TRIGGERS) === '[["update","git"]]' && v.first.title === 'GitHub (work)' && v.rerun === 0.5, JSON.stringify([v.rerun, TRIGGERS]));
+  const leaveOpen = () => {
+    const calls = [];
+    let session = {};
+    for (let n = 0; n < 8; n++) {
+      session = look('git', session, 0.5).variables;
+      calls.push(...TRIGGERS.map(t => t[0]));
+    }
+    return calls.join(' ');
+  };
+  let calls = leaveOpen();
+  check('keyword: a search that stays open is checked only once', calls === 'update', calls);
+  state('whoami-fail', true);
+  v = look('git', typed, 0.5);
+  check('keyword: pause while not signed in -> Touch ID, then the search opens again with the same text',
+    JSON.stringify(TRIGGERS) === '[["open","git"]]' && v.items.length === 1 && v.first.valid === false && v.first.title.includes('認証') && !v.rerun, JSON.stringify([v.rerun, TRIGGERS, v.items]));
+  v = look('gith', v.variables);
+  check('keyword: typing on after the prompt searches again', v.quiet && v.first.title === 'GitHub (work)', JSON.stringify([TRIGGERS, opLog()]));
+  calls = leaveOpen();
+  check('keyword: Touch ID is asked for only once per search', calls === 'open', calls);
+
+  // opened with the hotkey, or again after Touch ID: Alfred has already run authorize and started the update
+  writePrivateJson(ITEMS_FILE, Object.assign({}, loadItems(), {updated: Date.now() - 3600 * 1000}));
+  v = look('', {pp_opened: '1'});
+  check('opened by Alfred: asks nothing, also when Touch ID was refused', v.quiet && v.first.arg === LOGIN && !v.rerun, JSON.stringify([v.rerun, TRIGGERS, opLog()]));
+  state('whoami-fail', false);
+  const opened = v.variables;
+  v = look('nothing-like-this', opened, 1);
+  check('while the list is updated: no match is not final', v.first.valid === false && v.first.subtitle.includes('更新しています') && v.rerun === 0.5, JSON.stringify([v.rerun, v.first]));
+  v = look('nothing-like-this', opened, UPDATE_WAIT + 1);
+  check('list not updated in time: no match offers a refresh', v.first.valid === true && v.first.variables.pp_act === 'refresh' && !v.rerun, JSON.stringify([v.rerun, v.first]));
+  refresh('');
+  v = look('nothing-like-this', opened);
+  check('list updated: no match offers a refresh', v.first.valid === true && v.first.variables.pp_act === 'refresh' && !v.rerun, JSON.stringify([v.rerun, v.first]));
+  const list = loadItems();
+  fm.removeItemAtPathError($(ITEMS_FILE), null);
+  v = look('', {pp_opened: '1'});
+  check('first use: the new list appears by itself', v.items.length === 1 && v.first.title === 'アイテム一覧を作成' && v.rerun === 0.5, JSON.stringify([v.rerun, v.first]));
+  writePrivateJson(ITEMS_FILE, list);
+
+  // authorize
+  const timed = fn => { const t = Date.now(); const a = attempt(fn); return Object.assign(a, {seconds: (Date.now() - t) / 1000}); };
+  reset(null);
+  r = timed(authorize);
+  check('authorize: asks nothing when signed in', r.value === '' && opLog().every(l => l.startsWith('whoami')) && !LOG.length, r.error || opLog().join(' | ') + order());
+  state('whoami-fail', true); reset(null, [TARGET, OTHER, OTHER, TARGET]);
+  r = timed(authorize);
+  check('authorize: asks for the account of the item used last', loadRecent()[0] === LOGIN && opLog().every(l => l.includes('--account ACC1')), opLog().join(' | '));
+  const closes = LOG.findIndex(l => l[0] === 'pump' && l[1] === PROMPT_CLOSES);
+  check('authorize: lets the prompt close, then waits for the app that was in front', closes > 0 && LOG.slice(closes).filter(l => l[0] === 'front').length === 3
+    && LOG.slice(closes).some(l => l[0] === 'activate' && l[1] === TARGET.pid), JSON.stringify(LOG.slice(closes)));
+  check('authorize: returns on approval, before op has its answer', r.value === '' && signedIn() && opLog().filter(l => l.startsWith('vault')).length === 1 && r.seconds > 0.4 && r.seconds < 1.5, r.error || r.seconds + ' s, ' + opLog().join(' | '));
+  state('whoami-fail', true); state('refuse', true); reset(null);
+  r = timed(authorize);
+  check('authorize: returns without an error when refused', r.value === '' && !signedIn() && opLog().filter(l => l.startsWith('vault')).length === 1 && r.seconds < 1.5, r.error || r.seconds + ' s, ' + opLog().join(' | '));
+  state('whoami-fail', false); state('refuse', false);
 
   // completion message process (drawing only; presentHud is replaced)
   const S0 = {frame: rect(0, 0, 1512, 982), visibleFrame: rect(0, 0, 1512, 949), backingScaleFactor: 2};
