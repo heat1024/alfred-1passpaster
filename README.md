@@ -2,7 +2,8 @@
 
 An [Alfred](https://www.alfredapp.com/) workflow that searches your 1Password items with the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) and pastes a password, one-time password or any other field into the frontmost app.
 
-- Searching uses a local list of item names, so typing a query never calls `op` and never asks for Touch ID.
+- Touch ID is asked for when you open the search, before you type. After that, searching, pasting and copying do not ask again while `op` stays authorized.
+- Searching uses a local list of item names, which is renewed in the background each time you open the search.
 - Values are fetched with `op` only when you run an action, and are never written to disk.
 - The workflow's own text (results, notifications) is in Japanese.
 
@@ -31,7 +32,7 @@ open dist/1PassPaster.alfredworkflow
 
 Alfred shows its import dialog. After importing:
 
-1. Type `1p` in Alfred, choose **アイテム一覧を作成** (create the item list) and approve Touch ID. The workflow saves the names of your items for searching.
+1. Type `1p` in Alfred and approve Touch ID. The workflow saves the names of your items for searching.
 2. Optionally, set a hotkey on the workflow's Hotkey object and adjust the settings under **Configure Workflow…** in Alfred Preferences.
 
 ## Usage
@@ -48,13 +49,15 @@ Type `1p` followed by one or more words. Each word is matched as a substring aga
 | ⇧↩ | List all fields of the item, then ↩ paste, ⌘↩ copy or ⌥↩ type the selected one |
 | ⌘⇧↩ | Paste the item's private link, the same link as **Copy Private Link** in 1Password. Only people who can already access the item can open it |
 
+**Touch ID.** With the hotkey, Touch ID comes first and the search opens once you approve. With the keyword, the search is already open, so Touch ID comes when you stop typing for 0.4 seconds, and the search then opens again with the text you typed. If `op` is already authorized, the search opens at once. `op` stays authorized until it has not been used for 10 minutes, for 12 hours at most, or until 1Password locks. If you cancel, the search opens with the saved list and Touch ID is asked for when you choose an item. `op` is authorized per account; with several accounts, the one of the item you used last is asked for.
+
 **Which field is the password.** It is the field with the Password purpose. Items without such a field use their only filled concealed field. Field labels are never guessed. If this does not give exactly one filled field (an empty password, an SSH key item with both a key passphrase and a sudo password, a secure note), Alfred opens again after Touch ID with that item's fields and you choose one. Nothing is pasted if you press Esc or do not choose within 60 seconds.
 
-**Private link.** The link is built from the item list, so pasting it never calls `op` and never asks for Touch ID. It is the same as the output of `op item get --share-link`. An item list made by a version before 1.3.0 has no sign-in addresses; until it is refreshed, the link is fetched with `op item get --share-link`, and the list is refreshed in the background after the next action if the CLI is already authorized.
+**Private link.** The link is built from the item list, so pasting it never calls `op` and never asks for Touch ID. It is the same as the output of `op item get --share-link`. An item list made by a version before 1.3.0 has no sign-in addresses; until it is refreshed, the link is fetched with `op item get --share-link`.
 
 **Completion message.** Password prompts in a terminal often show nothing while you paste or type. After a paste or keystrokes, a small message such as 「貼り付けました」 (pasted) appears near the bottom of the screen for 1.5 seconds (`hud_seconds`), with the item title and field name. With several displays it appears on the one that holds the window you pasted into. It never takes focus and clicks pass through it, so you can keep typing. Copying (⌘↩) shows a notification instead.
 
-**Item list.** Choose **アイテム一覧を更新** (refresh the item list), which is shown when the query is empty, after adding or renaming items. After an action, a list older than `cache_hours` is also refreshed in the background, but only if the CLI is already authorized, so this never causes a Touch ID prompt.
+**Item list.** Each time you open the search, the list is renewed in the background, and items you have just added appear in the results by themselves. After an action, a list older than `cache_hours` is also renewed, for example when you cancelled Touch ID at the start. Both happen only if `op` is already authorized for all your accounts, so they never ask for Touch ID. To renew the list yourself, choose **アイテム一覧を更新** (refresh the item list), which is shown when the query is empty.
 
 ## Settings
 
@@ -66,7 +69,7 @@ Set these under **Configure Workflow…**.
 | `clear_seconds` | `30` | Seconds before a copied value (⌘↩) is cleared |
 | `restore_delay` | `0.5` | Seconds between pasting and putting the previous clipboard back. Raise it if an app pastes the old clipboard |
 | `hud_seconds` | `1.5` | Seconds the completion message stays on screen after pasting or typing. `0` turns it off |
-| `cache_hours` | `12` | Age in hours after which the item list is refreshed in the background |
+| `cache_hours` | `12` | Age in hours after which the item list is also renewed after an action |
 | `op_path` | empty | Path to `op`. When empty, `/opt/homebrew/bin/op` and then `/usr/local/bin/op` are used |
 
 ## Security
@@ -101,14 +104,18 @@ Nothing secret. The files are:
 
 | Alfred object | Command | Role |
 |---|---|---|
-| Script Filter with the keyword | `onepp.js search` | Searches the item list without calling `op` |
+| Hotkey or External Trigger `open`, then Run Script | `op whoami`, `onepp.js authorize` | Asks for Touch ID if `op` is not authorized, then opens the search |
+| Script Filter with the keyword | `onepp.js search` | Searches the item list. When opened with the keyword, it checks once whether `op` is authorized and calls the trigger `open` or `update` |
+| Run Script after opening, or External Trigger `update` | `onepp.js refresh --if-authorized` | Renews the item list |
 | Run Script | `onepp.js action` | Fetches the item, picks the field, then pastes, copies or types |
-| Run Script after the action | `onepp.js refresh --if-stale` | Refreshes an old item list. Alfred has to start it, because `op` does not extend its authorization to a process that outlives the action |
+| Run Script after the action | `onepp.js refresh --if-stale` | Renews an old item list |
 | Script Filter after ⇧↩ | `onepp.js fields` | Lists the item's fields (labels only) |
 | External Trigger `choose` and Script Filter | `onepp.js choices` | Shows the fields when the password is not clear |
 | Run Script | `onepp.js pick` | Passes the chosen field number to the waiting action |
 
 `onepp.js` is JavaScript for Automation (JXA). It needs nothing besides `op`.
+
+Alfred has to start everything that calls `op` in the background. `op` does not extend its authorization to a process that outlives the script that started it.
 
 ## Development
 

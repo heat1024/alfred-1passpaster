@@ -4,6 +4,8 @@ echo "$*" >> "$FAKE_OP_STATE/op.log"
 # Like the real op without a terminal, knows only processes that still descend from the authorized app.
 signed_in() {
   local pid=$PPID
+  [ -f "$FAKE_OP_STATE/whoami-fail" ] && return 1
+  [[ " $* " == *" --account ACC2 "* && -f "$FAKE_OP_STATE/whoami-fail-ACC2" ]] && return 1
   while [ "${pid:-0}" -gt 1 ]; do
     [ "$pid" = "$FAKE_OP_APP_PID" ] && return 0
     pid=$(/bin/ps -o ppid= -p "$pid" | tr -d ' ')
@@ -12,9 +14,19 @@ signed_in() {
 }
 case "$1" in
   whoami)
-    { [ -f "$FAKE_OP_STATE/whoami-fail" ] || ! signed_in; } && { echo '[ERROR] 2026/12/09 12:00:00 account is not signed in' >&2; exit 1; }
+    signed_in "$@" || { echo '[ERROR] 2026/12/09 12:00:00 account is not signed in' >&2; exit 1; }
     echo '{"url":"example.1password.com"}' ;;
-  account) cat "$FAKE_OP_FIXTURES/accounts.json" ;;
+  vault) # asks for Touch ID when not signed in; the answer comes some time after the approval
+    if [ -f "$FAKE_OP_STATE/whoami-fail" ]; then
+      sleep 0.5
+      [ -f "$FAKE_OP_STATE/refuse" ] && { echo '[ERROR] 2026/12/09 12:00:00 authorization prompt dismissed, please try again' >&2; exit 1; }
+      rm "$FAKE_OP_STATE/whoami-fail"
+      sleep 2
+    fi
+    echo '[]' ;;
+  account)
+    if [ -f "$FAKE_OP_STATE/two-accounts" ]; then echo '[{"url": "example.1password.com", "account_uuid": "ACC1"}, {"url": "other.1password.com", "account_uuid": "ACC2"}]'
+    else cat "$FAKE_OP_FIXTURES/accounts.json"; fi ;;
   item)
     case "$2" in
       list) cat "$FAKE_OP_FIXTURES/items.json" ;;
