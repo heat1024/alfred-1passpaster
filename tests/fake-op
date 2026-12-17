@@ -1,9 +1,18 @@
 #!/bin/bash
 # Stand-in for the 1Password CLI, driven by tests/run_tests.py.
 echo "$*" >> "$FAKE_OP_STATE/op.log"
+# Like the real op without a terminal, knows only processes that still descend from the authorized app.
+signed_in() {
+  local pid=$PPID
+  while [ "${pid:-0}" -gt 1 ]; do
+    [ "$pid" = "$FAKE_OP_APP_PID" ] && return 0
+    pid=$(/bin/ps -o ppid= -p "$pid" | tr -d ' ')
+  done
+  return 1
+}
 case "$1" in
   whoami)
-    [ -f "$FAKE_OP_STATE/whoami-fail" ] && { echo '[ERROR] 2026/12/09 12:00:00 account is not signed in' >&2; exit 1; }
+    { [ -f "$FAKE_OP_STATE/whoami-fail" ] || ! signed_in; } && { echo '[ERROR] 2026/12/09 12:00:00 account is not signed in' >&2; exit 1; }
     echo '{"url":"example.1password.com"}' ;;
   account) cat "$FAKE_OP_FIXTURES/accounts.json" ;;
   item)

@@ -98,7 +98,6 @@ function run() {
   check('paste: no notification text', r.value === '', r.value);
   check('paste: item get uses --reveal', opLog().some(l => /^item get itemlogin1 --vault V1 --account ACC1 --reveal/.test(l)), opLog().join(' | '));
   check('paste: recent updated', loadRecent()[0] === LOGIN, JSON.stringify(loadRecent()));
-  check('paste: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG));
   check('paste: completion message names the item and field, no value',
     JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'パスワード', '4242']]) && !leaked(JSON.stringify(dones())).length, JSON.stringify(dones()));
 
@@ -184,7 +183,6 @@ function run() {
   check('link: System Events is awake before the app check although op does not run', order() === 'front wake pump front pump front keystroke done wait', order());
   check('link: previous clipboard restored', pbText() === 'PREV40', pbText());
   check('link: completion message names the item and the link', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'プライベートリンク', '4242']]), JSON.stringify(dones()));
-  check('link: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
 
   const withHosts = loadItems();
   writePrivateJson(ITEMS_FILE, Object.assign({}, withHosts, {hosts: undefined}));
@@ -193,7 +191,8 @@ function run() {
   check('link: item list from an older version -> op --share-link',
     strokes().length === 1 && strokes()[0][3] === LINK && JSON.stringify(opLog()) === JSON.stringify(['item get itemlogin1 --vault V1 --account ACC1 --share-link']),
     r.error || opLog().join(' | '));
-  check('link: item list from an older version is refreshed in the background', LOG.some(l => l[0] === 'spawn' && l[1] === 'refresh --if-authorized'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+  r = attempt(() => refresh(true));
+  check('link: item list from an older version counts as stale', /件/.test(r.value || '') && JSON.stringify(loadItems().hosts) === JSON.stringify(withHosts.hosts), r.error || JSON.stringify(loadItems().hosts));
   writePrivateJson(ITEMS_FILE, withHosts);
 
   // no single password field: ask which field to use
@@ -296,22 +295,25 @@ function run() {
   r = attempt(() => action(LOGIN));
   check('Alfred still frontmost: refused before calling op', r.error && r.error.includes('特定できません') && !opLog().length, r.error || opLog().join(' | '));
 
-  // background refresh
+  // refresh --if-stale, which Alfred starts after an action
+  resetOpLog();
+  r = attempt(() => refresh(true));
+  check('refresh --if-stale: a recent list is kept without calling op', r.value === '' && !opLog().length, r.error || r.value + opLog().join(' | '));
   const cache = loadItems();
   cache.updated = Date.now() - 13 * 3600 * 1000;
   writePrivateJson(ITEMS_FILE, cache);
   reset('PREV15'); act('paste', 'password');
   r = attempt(() => action(LOGIN));
-  check('stale cache: background refresh after a successful paste', LOG.some(l => l[0] === 'spawn' && l[1] === 'refresh --if-authorized'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
+  check('stale cache: the action leaves the refresh to Alfred', !r.error && !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh') && !opLog().some(l => l.startsWith('item list')), r.error || order());
 
   $('').writeToFileAtomicallyEncodingError($(ENV.FAKE_OP_STATE + '/whoami-fail'), true, $.NSUTF8StringEncoding, null);
   resetOpLog();
   r = attempt(() => refresh(true));
-  check('refresh --if-authorized: skipped when not signed in', r.value === '' && !opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+  check('refresh --if-stale: skipped when not signed in', r.value === '' && !opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
   fm.removeItemAtPathError($(ENV.FAKE_OP_STATE + '/whoami-fail'), null);
   resetOpLog();
   r = attempt(() => refresh(true));
-  check('refresh --if-authorized: refreshes when signed in', /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
+  check('refresh --if-stale: refreshes when signed in', /件/.test(r.value || '') && opLog().some(l => l.startsWith('item list')), r.error || opLog().join(' | '));
 
   // completion message process (drawing only; presentHud is replaced)
   const S0 = {frame: rect(0, 0, 1512, 982), visibleFrame: rect(0, 0, 1512, 949), backingScaleFactor: 2};

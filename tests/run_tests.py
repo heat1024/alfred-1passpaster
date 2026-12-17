@@ -9,6 +9,9 @@ import tempfile
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(TESTS))
+import build  # noqa: E402
+
 SRC = os.path.join(TESTS, '..', 'src', 'onepp.js')
 FIXTURES = os.path.join(TESTS, 'fixtures')
 SECRETS = ['DUMMY-PASS-1', 'DUMMY-PIN-9', 'DUMMYOTPSECRET', '123456', 'DUMMY-NOTE', 'DUMMY-CRED-A', 'DUMMY-CRED-B',
@@ -28,6 +31,7 @@ def env_for(work, **extra):
     state = os.path.join(work, 'op-state')
     os.makedirs(state, exist_ok=True)
     env = dict(os.environ, op_path=os.path.join(TESTS, 'fake-op'), FAKE_OP_FIXTURES=FIXTURES, FAKE_OP_STATE=state,
+               FAKE_OP_APP_PID=str(os.getpid()),
                alfred_workflow_cache=os.path.join(work, 'cache'), alfred_workflow_data=os.path.join(work, 'data'),
                restore_delay='0.05', choice_wait='0.3')
     env.update(extra)
@@ -110,8 +114,34 @@ def cli_tests(work):
     report('cli done with hud_seconds=0 shows nothing', out == '' and not err, out + err)
 
 
+def workflow_tests(work):
+    """The scripts Alfred runs after an action, started by this process in place of Alfred."""
+    info, env = build.info(), env_for(work)
+    objects = {o['uid']: o for o in info['objects']}
+    after = [objects[c['destinationuid']] for c in info['connections'][build.RUN]]
+    scripts = [o for o in after if o['type'] == 'alfred.workflow.action.script']
+    report('workflow: an action ends in the notification', objects[build.NOTIFY] in after, after)
+    report('workflow: the refresh after an action shows nothing', all(not info['connections'].get(o['uid']) for o in scripts), scripts)
+    osa(SRC, ['refresh'], env)
+    items = os.path.join(work, 'cache', 'items.json')
+    cache = json.load(open(items))
+
+    def age_after_action(hours):
+        with open(items, 'w') as f:
+            json.dump(dict(cache, updated=(time.time() - hours * 3600) * 1000), f)
+        for o in scripts:
+            subprocess.run(['/bin/bash', '-c', o['config']['script'], 'bash', ''], cwd=os.path.dirname(SRC), env=env,
+                           stdout=subprocess.DEVNULL, check=True)
+        return (time.time() - json.load(open(items))['updated'] / 1000) / 3600
+
+    age = age_after_action(13)
+    report('workflow: an old item list is refreshed after an action', age < 0.1, f'{age:.1f} hours old')
+    age = age_after_action(11)
+    report('workflow: a recent item list is kept after an action', age > 10.9, f'{age:.1f} hours old')
+
+
 def main():
-    for suite in (harness_tests, native_tests, cli_tests):
+    for suite in (harness_tests, native_tests, cli_tests, workflow_tests):
         with tempfile.TemporaryDirectory(prefix='onepp-test-') as work:
             suite(work)
     print('FAILED: %d' % failures if failures else 'all passed')

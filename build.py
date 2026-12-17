@@ -12,7 +12,7 @@ SRC = os.path.join(ROOT, 'src')
 OUT = os.path.join(ROOT, 'build', '1PassPaster')
 DIST = os.path.join(ROOT, 'dist', '1PassPaster.alfredworkflow')
 FILES = ['info.plist', 'onepp.js', 'icon.png']
-VERSION = '1.3.1'
+VERSION = '1.3.2'
 URL = 'https://github.com/heat1024/alfred-1passpaster'
 OSA = '/usr/bin/osascript -l JavaScript ./onepp.js'
 CMD, ALT, CTRL, SHIFT, FN = 1048576, 524288, 262144, 131072, 8388608
@@ -24,6 +24,7 @@ ARGVARS = 'FDCC40B8-6A8F-4F23-A44A-1CD1BB0DC88F'
 FIELDS = 'AAC0C737-10DA-4D67-862E-17C303ED7E0B'
 RUN = 'D88ED290-2FD3-4170-8C44-35A037FEE4AF'
 NOTIFY = 'B260999A-4A46-4DE5-BCC2-DE99D9B9F0B3'
+REFRESH = '64B6CB85-CC8E-4224-856B-253EE7B94C1B'
 EXTERNAL = '27DBB8B6-9CCD-4C03-8BA2-74F4434B083E'
 CHOOSEVARS = '58441444-FAE5-404D-800E-DB6112DD2DCD'
 CHOOSE = 'F77CD211-9DD8-4F25-A2E9-665F11EC6F49'
@@ -116,6 +117,7 @@ def info():
             {'uid': NOTIFY, 'type': 'alfred.workflow.output.notification', 'version': 1, 'config': {
                 'lastpathcomponent': False, 'onlyshowifquerypopulated': True, 'removeextension': False,
                 'text': '{query}', 'title': '1PassPaster'}},
+            {'uid': REFRESH, 'type': 'alfred.workflow.action.script', 'version': 2, 'config': run_script('refresh --if-stale')},
             {'uid': EXTERNAL, 'type': 'alfred.workflow.trigger.external', 'version': 1, 'config': {
                 'availableviaurlhandler': False, 'triggerid': 'choose'}},
             {'uid': CHOOSEVARS, 'type': 'alfred.workflow.utility.argument', 'version': 1, 'config': {
@@ -130,7 +132,7 @@ def info():
                     conn(ARGVARS, SHIFT, close=True)],
             ARGVARS: [conn(FIELDS)],
             FIELDS: [conn(RUN), conn(RUN, CMD), conn(RUN, ALT)],
-            RUN: [conn(NOTIFY)],
+            RUN: [conn(NOTIFY), conn(REFRESH)],
             EXTERNAL: [conn(CHOOSEVARS)],
             CHOOSEVARS: [conn(CHOOSE)],
             CHOOSE: [conn(PICK)],
@@ -143,6 +145,7 @@ def info():
             FIELDS: {'xpos': 500, 'ypos': 255},
             RUN: {'xpos': 720, 'ypos': 40, 'note': '値の取得と貼り付け'},
             NOTIFY: {'xpos': 920, 'ypos': 40},
+            REFRESH: {'xpos': 920, 'ypos': 170, 'note': '古い一覧を取り直す（通知なし）'},
             EXTERNAL: {'xpos': 30, 'ypos': 450, 'note': 'action から呼ぶ（choose）'},
             CHOOSEVARS: {'xpos': 230, 'ypos': 480, 'note': 'arg → pp_choose'},
             CHOOSE: {'xpos': 310, 'ypos': 450},

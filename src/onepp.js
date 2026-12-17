@@ -41,7 +41,7 @@ function run(argv) {
       case 'search': return search(arg || '');
       case 'fields': return fields(conf('pp_ref', ''));
       case 'action': return action(arg || '');
-      case 'refresh': return refresh(arg === '--if-authorized');
+      case 'refresh': return refresh(arg === '--if-stale');
       case 'clear': return clearLater(argv[1], argv[2]);
       case 'done': return showDone(argv[1] || '', argv[2] || '', argv[3] || '', Number(argv[4]) || 0);
       case 'choices': return choices(conf('pp_choose', ''));
@@ -129,8 +129,10 @@ function splitRef(ref) {
 
 // ---- item list cache (titles and other non-secret metadata only) ----
 
-function refresh(onlyIfAuthorized) {
-  if (onlyIfAuthorized) {
+// --if-stale has to be started by Alfred: op treats a process whose parent has exited as not signed in.
+function refresh(onlyIfStale) {
+  if (onlyIfStale) {
+    if (!isStale(loadItems())) return '';
     try { op(['whoami']); } catch (e) { return ''; }
   }
   const accounts = op(['account', 'list']);
@@ -590,7 +592,6 @@ function action(ref) {
     done();
   }
   touchRecent(ref);
-  if (isStale(loadItems())) spawnSelf(['refresh', '--if-authorized']);
   return message;
 }
 
