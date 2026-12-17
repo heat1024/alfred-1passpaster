@@ -20,7 +20,9 @@ let FRONT_WINDOW = null;
 let MOUSE = {x: 10, y: 10, w: 1, h: 1};
 
 function generalPasteboard() { return TESTPB; }
-function frontmost() { return FRONT_SEQ.length > 1 ? FRONT_SEQ.shift() : FRONT_SEQ[0]; }
+function frontmost() { LOG.push(['front']); return FRONT_SEQ.length > 1 ? FRONT_SEQ.shift() : FRONT_SEQ[0]; }
+function pump(seconds) { LOG.push(['pump', seconds]); }
+function restoreDelay() { LOG.push(['wait']); return 0.05; }
 function activate(pid) { LOG.push(['activate', pid]); }
 function spawnSelf(args) { LOG.push(['spawn', args.join(' '), args]); }
 function presentHud(image, seconds, area) { HUDS.push({w: Number(image.size.width), h: Number(image.size.height), seconds, x: area.origin.x}); }
@@ -36,6 +38,7 @@ function runTrigger(name, argument) {
 }
 function systemEvents() {
   return {
+    quitDelay: () => LOG.push(['wake']),
     keystroke: (text, opts) => LOG.push(['keystroke', text, opts ? opts.using : null, pbText()]),
     keyCode: code => LOG.push(['keyCode', code]),
   };
@@ -49,6 +52,7 @@ function attempt(fn) { try { return {value: fn()}; } catch (e) { return {error: 
 function setEnv(o) { Object.keys(o).forEach(k => { ENV[k] = o[k]; }); }
 function leaked(s) { return SECRETS.filter(x => String(s).includes(x)); }
 function strokes() { return LOG.filter(l => l[0] === 'keystroke'); }
+function order() { return LOG.map(l => l[0] === 'spawn' ? l[2][0] : l[0]).join(' '); }
 function opLog() {
   const s = $.NSString.stringWithContentsOfFileEncodingError($(ENV.FAKE_OP_STATE + '/op.log'), $.NSUTF8StringEncoding, null);
   return s.isNil() ? [] : s.js.trim().split('\n').filter(Boolean);
@@ -98,6 +102,11 @@ function run() {
   check('paste: completion message names the item and field, no value',
     JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'パスワード', '4242']]) && !leaked(JSON.stringify(dones())).length, JSON.stringify(dones()));
 
+  check('paste: System Events is awake before the app check, completion message before the wait', order() === 'front wake wake pump front pump front keystroke done wait', order());
+  let ran = 0;
+  r = attempt(() => op(['whoami'], false, () => { ran += 1; throw new Error('ignored'); }));
+  check('op: work done while it runs cannot break it', ran === 1 && r.value && r.value.url, r.error || ran);
+
   s = JSON.parse(search(''));
   check('search: empty query -> recent first, refresh last', s.items[0].arg === LOGIN && s.items[s.items.length - 1].variables.pp_act === 'refresh', JSON.stringify(s.items.map(i => i.title)));
   s = JSON.parse(search('m'));
@@ -114,6 +123,7 @@ function run() {
   check('copy: clear job scheduled with changeCount', spawned.length === 1 && spawned[0][1] === `clear 30 ${TESTPB.changeCount}`, JSON.stringify(spawned));
   check('copy: message names item, no secret', r.value && r.value.includes('GitHub (work)') && !leaked(r.value).length, r.value || r.error);
   check('copy: no keystrokes', !strokes().length, 'keystroke happened');
+  check('copy: needs neither the app check nor System Events', order() === 'clear', order());
   check('copy: notification instead of the completion message', !dones().length, JSON.stringify(dones()));
 
   const cc = TESTPB.changeCount;
@@ -129,11 +139,14 @@ function run() {
   const seq = LOG.filter(l => l[0] === 'keystroke' || l[0] === 'keyCode').map(l => l[0] === 'keystroke' ? `v:${l[3]}` : `key:${l[1]}`);
   check('combo: username, tab, password', JSON.stringify(seq) === JSON.stringify(['v:taro', 'key:48', 'v:DUMMY-PASS-1']), JSON.stringify(seq));
   check('combo: clipboard restored', pbText() === 'PREV2', pbText());
+  check('combo: app check before every key, completion message only after the last paste',
+    order() === 'front wake wake pump front pump front keystroke wait pump front keyCode pump front keystroke done wait', order());
   check('combo: completion message names both fields', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'ユーザー名 ⇥ パスワード', '4242']]), JSON.stringify(dones()));
 
   reset('PREV3'); act('type', 'password');
   r = attempt(() => action(LOGIN));
   check('type: keystrokes the value, clipboard untouched', strokes().length === 1 && strokes()[0][1] === 'DUMMY-PASS-1' && strokes()[0][2] === null && pbText() === 'PREV3', r.error || 'mismatch');
+  check('type: System Events is awake before the app check', order() === 'front wake wake pump front keystroke done', order());
   check('type: completion message', JSON.stringify(dones()) === JSON.stringify([['キー入力しました', 'GitHub (work)', 'パスワード', '4242']]), JSON.stringify(dones()));
 
   setEnv({hud_seconds: '0'}); reset('PREV30'); act('paste', 'password');
@@ -168,6 +181,7 @@ function run() {
   r = attempt(() => action(LOGIN));
   check('link: pastes the link built from the item list', strokes().length === 1 && strokes()[0][3] === LINK, r.error || JSON.stringify(strokes().map(k => k[3])));
   check('link: no op call, so no Touch ID', !opLog().length, opLog().join(' | '));
+  check('link: System Events is awake before the app check although op does not run', order() === 'front wake pump front pump front keystroke done wait', order());
   check('link: previous clipboard restored', pbText() === 'PREV40', pbText());
   check('link: completion message names the item and the link', JSON.stringify(dones()) === JSON.stringify([['貼り付けました', 'GitHub (work)', 'プライベートリンク', '4242']]), JSON.stringify(dones()));
   check('link: no background refresh when cache is fresh', !LOG.some(l => l[0] === 'spawn' && l[2][0] === 'refresh'), JSON.stringify(LOG.filter(l => l[0] === 'spawn')));
@@ -272,6 +286,11 @@ function run() {
   r = attempt(() => action(LOGIN));
   check('focus lost before cmd+v: aborted and restored', r.error && r.error.includes('中止') && pbText() === 'PREV13' && !strokes().length, (r.error || r.value) + ' / ' + pbText());
   check('focus lost before cmd+v: no completion message', !dones().length, JSON.stringify(dones()));
+
+  reset('PREV53', [TARGET, TARGET, TARGET, TARGET, OTHER]); act('combo', '');
+  r = attempt(() => action(LOGIN));
+  check('focus lost before the password of a combo: aborted and restored, no completion message',
+    r.error && r.error.includes('中止') && pbText() === 'PREV53' && strokes().length === 1 && strokes()[0][3] === 'taro' && !dones().length, (r.error || r.value) + ' / ' + order());
 
   reset('PREV14', [ALFRED]); act('paste', 'password');
   r = attempt(() => action(LOGIN));
