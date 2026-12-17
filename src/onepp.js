@@ -24,7 +24,7 @@ const PROMPT_CLOSES = 0.2;
 const TYPING_PAUSE = 0.4;
 // Longer, because Touch ID closes the search: what is typed after that goes to the app in front.
 const PROMPT_PAUSE = 1;
-const UPDATE_WAIT = 5;
+const UPDATE_WAIT = 10;
 // additional_information is the username for these categories; for notes it can be note text.
 const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
 const PURPOSE_LABELS = {USERNAME: 'ユーザー名', PASSWORD: 'パスワード', NOTES: 'メモ'};
