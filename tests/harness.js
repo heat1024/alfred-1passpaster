@@ -9,7 +9,9 @@ const LOGIN = 'ACC1:V1:itemlogin1';
 const API = 'ACC1:V2:itemapi1';
 const SSH = 'ACC1:V2:itemssh1';
 const LEGACY = 'ACC1:V1:itemlogin2';
+const [CAPS, SHIFT, CTRL, ALT, CMD, FN] = [16, 17, 18, 19, 20, 23].map(n => 1 << n);
 let FRONT_SEQ = [TARGET];
+let FLAGS_SEQ = [0];
 let LOG = [];
 const RESULTS = [];
 let CHOICE = -1;
@@ -22,6 +24,11 @@ let MOUSE = {x: 10, y: 10, w: 1, h: 1};
 
 function generalPasteboard() { return TESTPB; }
 function frontmost() { LOG.push(['front']); return FRONT_SEQ.length > 1 ? FRONT_SEQ.shift() : FRONT_SEQ[0]; }
+function modifierFlags() {
+  const flags = FLAGS_SEQ.length > 1 ? FLAGS_SEQ.shift() : FLAGS_SEQ[0];
+  if (flags) LOG.push(['flags', flags, pbText()]);
+  return flags;
+}
 function pump(seconds) { LOG.push(['pump', seconds]); }
 function restoreDelay() { LOG.push(['wait']); return 0.05; }
 function activate(pid) { LOG.push(['activate', pid]); }
@@ -307,6 +314,38 @@ function run() {
   r = attempt(() => action(LOGIN));
   check('focus lost before the password of a combo: aborted and restored, no completion message',
     r.error && r.error.includes('中止') && pbText() === 'PREV53' && strokes().length === 1 && strokes()[0][3] === 'taro' && !dones().length, (r.error || r.value) + ' / ' + order());
+
+  // keys still held after ↩
+  const holding = (clip, flags, what, field) => {
+    reset(clip); FLAGS_SEQ = flags; act(what, field);
+    const result = attempt(() => action(LOGIN));
+    FLAGS_SEQ = [0];
+    return result;
+  };
+  r = holding('PREV60', [CMD | SHIFT, CMD | SHIFT, SHIFT, 0], 'paste', 'link');
+  check('keys held: waits until all are released, then pastes', strokes().length === 1 && strokes()[0][3] === LINK && r.value === ''
+    && order() === 'front wake flags pump flags pump flags pump pump front pump front keystroke done wait', r.error || r.value + order());
+  check('keys held: the clipboard is not used while waiting', LOG.filter(l => l[0] === 'flags').every(l => l[2] === 'PREV60') && pbText() === 'PREV60', JSON.stringify(LOG.filter(l => l[0] === 'flags')));
+  for (const [name, key] of Object.entries({CMD, SHIFT, CTRL, ALT, FN})) {
+    r = holding('PREV61', [0, key, 0], 'paste', 'password');
+    check(`keys held: waits for ${name}`, strokes().length === 1 && order().includes('flags pump pump front'), r.error || r.value + order());
+  }
+  r = holding('PREV62', [CAPS], 'paste', 'password');
+  check('keys held: caps lock does not count', strokes().length === 1 && r.value === '', r.error || r.value);
+  r = holding('PREV63', [0, 0, 0, CMD, CMD, 0], 'combo', '');
+  check('keys held: checked before every key', order() === 'front wake wake pump front pump front keystroke wait flags pump flags pump pump front keyCode pump front keystroke done wait', r.error || order());
+  r = holding('PREV64', [0, ALT, 0], 'type', 'password');
+  check('keys held (type): waits, then types', strokes().length === 1 && strokes()[0][1] === 'DUMMY-PASS-1' && order() === 'front wake wake flags pump pump front keystroke done', r.error || order());
+  r = holding('PREV68', [CMD, 0], 'paste', 'password');
+  check('keys held: the slow first look is taken while op runs', order() === 'front wake flags wake pump front pump front keystroke done wait', r.error || order());
+  r = holding('PREV65', [CMD | SHIFT], 'paste', 'link');
+  const waited = LOG.filter(l => l[0] === 'pump').reduce((sum, l) => sum + l[1], 0);
+  check('keys held too long: copies instead of pasting', r.value && r.value.startsWith('⌘ や ⇧ などのキーが押されたままのため、') && pbText() === LINK && !strokes().length && !dones().length, r.error || r.value);
+  check('keys held too long: gives up after 3 seconds', Math.abs(waited - 3) < 0.05, waited);
+  r = holding('PREV66', [CMD], 'combo', '');
+  check('keys held too long (combo): aborted, clipboard untouched', r.error && r.error.includes('中止') && pbText() === 'PREV66' && !strokes().length, r.error || r.value);
+  r = holding('PREV67', [ALT], 'type', 'password');
+  check('keys held too long (type): nothing is typed', r.error && r.error.includes('中止') && !strokes().length && !dones().length, r.error || r.value);
 
   reset('PREV14', [ALFRED]); act('paste', 'password');
   r = attempt(() => action(LOGIN));

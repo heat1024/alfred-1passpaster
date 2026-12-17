@@ -12,7 +12,7 @@ SRC = os.path.join(ROOT, 'src')
 OUT = os.path.join(ROOT, 'build', '1PassPaster')
 DIST = os.path.join(ROOT, 'dist', '1PassPaster.alfredworkflow')
 FILES = ['info.plist', 'onepp.js', 'icon.png']
-VERSION = '1.4.1'
+VERSION = '1.4.2'
 URL = 'https://github.com/heat1024/alfred-1passpaster'
 OSA = '/usr/bin/osascript -l JavaScript ./onepp.js'
 # op alone answers in 50 ms when it is authorized, so JXA starts only when Touch ID is needed.

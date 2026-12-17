@@ -70,13 +70,14 @@ def harness_tests(work):
 
 
 def native_tests(work):
-    """The real frontmost app check, which harness.js replaces. It only reads."""
+    """The real checks of the frontmost app and the modifier keys, which harness.js replaces. They only read."""
     script = os.path.join(work, 'native-run.js')
     with open(script, 'w', encoding='utf-8') as f:
-        f.write(open(SRC, encoding='utf-8').read() + '\nrun = () => JSON.stringify(frontmost());\n')
+        f.write(open(SRC, encoding='utf-8').read() + '\nrun = () => JSON.stringify(Object.assign({flags: modifierFlags()}, frontmost()));\n')
     out, err = osa(script, [], env_for(work))
     front = json.loads(out) if out.startswith('{') else {}
     report('native frontmost app', front.get('pid', 0) > 0 and front.get('name') and isinstance(front.get('bundle'), str), out[:200] + err[:400])
+    report('native modifier keys', isinstance(front.get('flags'), int), out[:200] + err[:400])
 
 
 def cli_tests(work):
