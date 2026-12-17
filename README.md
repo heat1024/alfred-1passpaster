@@ -49,7 +49,7 @@ Type `1p` followed by one or more words. Each word is matched as a substring aga
 | ⇧↩ | List all fields of the item, then ↩ paste, ⌘↩ copy or ⌥↩ type the selected one |
 | ⌘⇧↩ | Paste the item's private link, the same link as **Copy Private Link** in 1Password. Only people who can already access the item can open it |
 
-**Touch ID.** With the hotkey, Touch ID comes first and the search opens once you approve. With the keyword, the search is already open, so Touch ID comes when you stop typing for 0.4 seconds, and the search then opens again with the text you typed. If `op` is already authorized, the search opens at once. `op` stays authorized until it has not been used for 10 minutes, for 12 hours at most, or until 1Password locks. If you cancel, the search opens with the saved list and Touch ID is asked for when you choose an item. `op` is authorized per account; with several accounts, the one of the item you used last is asked for.
+**Touch ID.** With the hotkey, Touch ID comes first and the search opens once you approve. With the keyword, the search is already open: when you stop typing for a second, it closes, Touch ID comes, and the search opens again with the text you typed. Keys pressed while it is closed go to the app in front. If `op` is already authorized, the search opens at once and stays open. `op` stays authorized until it has not been used for 10 minutes, for 12 hours at most, or until 1Password locks. If you cancel, the search opens with the saved list and Touch ID is asked for when you choose an item. `op` is authorized per account; with several accounts, the one of the item you used last is asked for.
 
 **Which field is the password.** It is the field with the Password purpose. Items without such a field use their only filled concealed field. Field labels are never guessed. If this does not give exactly one filled field (an empty password, an SSH key item with both a key passphrase and a sudo password, a secure note), Alfred opens again after Touch ID with that item's fields and you choose one. Nothing is pasted if you press Esc or do not choose within 60 seconds.
 
@@ -104,8 +104,8 @@ Nothing secret. The files are:
 
 | Alfred object | Command | Role |
 |---|---|---|
-| Hotkey or External Trigger `open`, then Run Script | `op whoami`, `onepp.js authorize` | Asks for Touch ID if `op` is not authorized, then opens the search |
-| Script Filter with the keyword | `onepp.js search` | Searches the item list. When opened with the keyword, it checks once whether `op` is authorized and calls the trigger `open` or `update` |
+| Hotkey or External Trigger `open`, then Hide Alfred and Run Script | `op whoami`, `onepp.js authorize` | Closes an open search, asks for Touch ID if `op` is not authorized, then opens the search |
+| Script Filter with the keyword | `onepp.js search` | Searches the item list. When opened with the keyword, it checks in a pause in typing whether `op` is authorized and calls the trigger `open` or `update` once |
 | Run Script after opening, or External Trigger `update` | `onepp.js refresh --if-authorized` | Renews the item list |
 | Run Script | `onepp.js action` | Fetches the item, picks the field, then pastes, copies or types |
 | Run Script after the action | `onepp.js refresh --if-stale` | Renews an old item list |

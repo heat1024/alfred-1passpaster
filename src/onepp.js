@@ -22,6 +22,8 @@ const FOCUS_TRIES = 40;
 // 1Password holds the keyboard for 0.12 s after the approval; a window opened in that time could lose it.
 const PROMPT_CLOSES = 0.2;
 const TYPING_PAUSE = 0.4;
+// Longer, because Touch ID closes the search: what is typed after that goes to the app in front.
+const PROMPT_PAUSE = 1;
 const UPDATE_WAIT = 5;
 // additional_information is the username for these categories; for notes it can be note text.
 const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
@@ -262,16 +264,17 @@ function search(query) {
 }
 
 // Authorizes op if needed and gets a new item list. For the hotkey, Alfred does this before the search opens (pp_opened).
-// For the keyword the search is already open and Touch ID would take the focus, so this waits for a pause in typing.
+// For the keyword the search is already open and has to close for Touch ID, so this waits for a pause in typing.
 function openSearch(query) {
   const now = Date.now();
   const since = Number(conf('pp_since', 0)) || (conf('pp_opened', '') ? now : 0);
   if (since) return {since, variables: {pp_since: String(since)}};
   const typed = conf('pp_query', '') === query ? Number(conf('pp_time', now)) : now;
-  if (now - typed < TYPING_PAUSE * 1000) {
-    return {since: 0, variables: {pp_query: query, pp_time: String(typed)}, rerun: TYPING_PAUSE};
-  }
+  const paused = () => (Date.now() - typed) / 1000;
+  const later = pause => ({since: 0, variables: {pp_query: query, pp_time: String(typed)}, rerun: Math.max(0.1, pause - paused())});
+  if (paused() < TYPING_PAUSE) return later(TYPING_PAUSE);
   const authorized = signedIn(lastAccount());
+  if (!authorized && paused() < PROMPT_PAUSE) return later(PROMPT_PAUSE);
   let waiting = !authorized;
   try { runTrigger(authorized ? 'update' : 'open', query); } catch (e) { waiting = false; }
   return {since: now, variables: {pp_since: String(now)}, waiting};

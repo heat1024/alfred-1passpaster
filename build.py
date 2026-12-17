@@ -12,7 +12,7 @@ SRC = os.path.join(ROOT, 'src')
 OUT = os.path.join(ROOT, 'build', '1PassPaster')
 DIST = os.path.join(ROOT, 'dist', '1PassPaster.alfredworkflow')
 FILES = ['info.plist', 'onepp.js', 'icon.png']
-VERSION = '1.4.0'
+VERSION = '1.4.1'
 URL = 'https://github.com/heat1024/alfred-1passpaster'
 OSA = '/usr/bin/osascript -l JavaScript ./onepp.js'
 # op alone answers in 50 ms when it is authorized, so JXA starts only when Touch ID is needed.
@@ -24,6 +24,7 @@ CMD, ALT, CTRL, SHIFT, FN = 1048576, 524288, 262144, 131072, 8388608
 # Fixed object UIDs, so that an update replaces the same objects.
 HOTKEY = 'EFB00966-24A1-4531-B254-E235F18013CC'
 OPEN = '9B27EA7B-7F2E-42FD-BA53-4ECA07CB4393'
+HIDE = '82B36029-9C65-41E5-ACB6-FF6DA6D1E5D2'
 AUTHORIZE = 'E2EB1F54-8D74-4772-8D2F-D6D44047C7DA'
 OPENVARS = 'FB2C5DF0-B800-4672-876D-0FCC253B884C'
 UPDATETRIGGER = '0D8E0EF0-B93E-41EE-9AD1-2799E69A4740'
@@ -93,7 +94,8 @@ README = f"""1Password CLI（op）でアイテムを検索し、パスワード�
   fn↩  ユーザー名 ⇥ パスワードを貼り付け
   ⇧↩   フィールド一覧から選ぶ（↩ 貼り付け / ⌘↩ コピー / ⌥↩ キー入力）
   ⌘⇧↩  プライベートリンクを貼り付け（アクセス権のある人だけが開けるリンク）
-Touch ID は検索を開くときに求めます（ホットキーなら検索画面の前、キーワードなら入力が止まったとき）。op が認証済みの間は求めません。
+Touch ID は検索を開くときに求めます（ホットキーなら検索画面の前、キーワードなら入力が 1 秒止まったとき）。op が認証済みの間は求めません。
+キーワードの場合は、Touch ID の前に検索画面をいったん閉じ、認証後に入力済みの検索語で開き直します。
 アイテム一覧は、検索を開くたびに裏で取り直します。
 パスワード欄が 1 つに決まらないアイテム（SSH 鍵など）は、アイテムの取得後に Alfred でフィールドを選びます（60 秒以内）。
 貼り付け・キー入力が終わると、貼り付け先のウィンドウがある画面の下寄りに「貼り付けました」などを 1.5 秒表示します（フォーカスは移りません）。
@@ -121,6 +123,8 @@ def info():
                 'hotkey': 0, 'hotmod': 0, 'hotstring': '', 'leftcursor': False, 'modsmode': 0, 'relatedAppsMode': 0}},
             {'uid': OPEN, 'type': 'alfred.workflow.trigger.external', 'version': 1, 'config': {
                 'availableviaurlhandler': False, 'triggerid': 'open'}},
+            # If Touch ID takes the keyboard from an open search, Alfred keeps it even after closing, and ⌘V goes to Alfred.
+            {'uid': HIDE, 'type': 'alfred.workflow.utility.hidealfred', 'version': 1, 'config': {'unstackview': False}},
             {'uid': AUTHORIZE, 'type': 'alfred.workflow.action.script', 'version': 2,
              'config': shell_script(AUTHORIZE_SCRIPT, concurrently=False)},
             {'uid': OPENVARS, 'type': 'alfred.workflow.utility.argument', 'version': 1, 'config': {
@@ -151,8 +155,9 @@ def info():
             {'uid': PICK, 'type': 'alfred.workflow.action.script', 'version': 2, 'config': run_script('pick "$1"')},
         ],
         'connections': {
-            HOTKEY: [conn(AUTHORIZE)],
-            OPEN: [conn(AUTHORIZE)],
+            HOTKEY: [conn(HIDE)],
+            OPEN: [conn(HIDE)],
+            HIDE: [conn(AUTHORIZE)],
             AUTHORIZE: [conn(OPENVARS), conn(UPDATE)],
             OPENVARS: [conn(ITEMS)],
             UPDATETRIGGER: [conn(UPDATE)],
@@ -169,8 +174,9 @@ def info():
         'uidata': {
             HOTKEY: {'xpos': 30, 'ypos': 40},
             OPEN: {'xpos': 30, 'ypos': 170, 'note': '検索から呼ぶ（open）'},
-            AUTHORIZE: {'xpos': 210, 'ypos': 40, 'note': '未認証なら Touch ID'},
-            OPENVARS: {'xpos': 390, 'ypos': 70, 'note': 'pp_opened = 1'},
+            HIDE: {'xpos': 170, 'ypos': 70, 'note': 'Touch ID の前に閉じる'},
+            AUTHORIZE: {'xpos': 250, 'ypos': 40, 'note': '未認証なら Touch ID'},
+            OPENVARS: {'xpos': 400, 'ypos': 70, 'note': 'pp_opened = 1'},
             ITEMS: {'xpos': 480, 'ypos': 40, 'note': '検索'},
             UPDATETRIGGER: {'xpos': 30, 'ypos': 300, 'note': '検索から呼ぶ（update）'},
             UPDATE: {'xpos': 210, 'ypos': 300, 'note': '一覧を取り直す（通知なし）'},
