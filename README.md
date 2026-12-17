@@ -91,6 +91,7 @@ Nothing secret. The files are:
 - They stay on the clipboard for about `restore_delay` seconds when pasting, and until `clear_seconds` when copying. A copied value is cleared only if nothing else has been copied since.
 - Clipboard entries are marked with `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType`, so clipboard managers that honour these markers do not record them. They are also marked current-host-only, so Universal Clipboard does not send them to your other devices.
 - Before every paste or keystroke, the workflow checks the frontmost app. If it is not the app that was in front when you started, for example because the Touch ID prompt took focus, nothing is pasted or typed and a notification tells you. If this happens before a single value is pasted, the value is copied instead.
+- No key is sent while you still hold ⌘, ⇧, ⌥, ⌃ or fn, because it would become another shortcut: right after ⌘⇧↩, ⌘V would arrive as ⌘⇧V. The workflow waits until you release them. If that takes more than 3 seconds, it copies the value or stops, as above.
 - Values that contain line breaks are never typed.
 
 ### Limits
@@ -134,6 +135,7 @@ The tests replace the clipboard, the frontmost app check, keystrokes and the Alf
 | 「op コマンドが見つかりません」 (op not found) | Install the CLI or set `op_path` |
 | The previous clipboard gets pasted | Raise `restore_delay` |
 | 「…に戻れなかったため、…をコピーしました」 (could not return to the app, copied instead) | Focus moved during Touch ID. Paste with ⌘V yourself |
+| 「⌘ や ⇧ などのキーが押されたままのため、…をコピーしました」 (a key was still held, copied instead) | Release the keys after ↩. Paste with ⌘V yourself |
 
 ## Uninstall
 

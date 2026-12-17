@@ -19,6 +19,8 @@ const CHOICE_WAIT = 60;
 const HUD_TEXT_WIDTH = 440;
 const STATUS_WINDOW_LEVEL = 25;
 const FOCUS_TRIES = 40;
+const RELEASE_TRIES = 150;
+const MODIFIER_KEYS = 0x9e0000; // ⇧ ⌃ ⌥ ⌘ fn
 // 1Password holds the keyboard for 0.12 s after the approval; a window opened in that time could lose it.
 const PROMPT_CLOSES = 0.2;
 const TYPING_PAUSE = 0.4;
@@ -636,9 +638,13 @@ function action(ref) {
   const field = conf('pp_field', 'password');
   const target = act === 'copy' ? null : waitForTarget();
   let item = null;
+  const prepare = () => {
+    wakeSystemEvents();
+    modifierFlags(); // the first call takes 25 ms
+  };
   const get = spec => {
     if (spec === 'link') return privateLink(ref);
-    item = item || getItem(ref, true, target && wakeSystemEvents);
+    item = item || getItem(ref, true, target && prepare);
     return pick(item, spec, ref, VERBS[act]);
   };
   const steps = act.startsWith('combo') ? [get('username'), TAB, get('password')] : [get(field)];
@@ -680,6 +686,16 @@ function focus(target) {
   return false;
 }
 
+// Says why no key may be sent now, or returns '' once one may.
+// System Events adds the modifier keys that are still held: sent right after ⌘⇧↩, ⌘V would arrive as ⌘⇧V.
+function blocked(target) {
+  for (let n = 0; modifierFlags() & MODIFIER_KEYS; n++) {
+    if (n === RELEASE_TRIES) return '⌘ や ⇧ などのキーが押されたままのため';
+    pump(0.02);
+  }
+  return focus(target) ? '' : `${target.name} に戻れなかったため`;
+}
+
 // Its slow start must not fall between a focus check and a keystroke; while op runs it costs nothing.
 // quitDelay() has to come from System Events itself, while JXA answers name() without starting it.
 function wakeSystemEvents() {
@@ -688,17 +704,17 @@ function wakeSystemEvents() {
 
 function paste(target, steps, title, fallbackToCopy, done) {
   wakeSystemEvents();
-  if (!focus(target)) {
-    if (fallbackToCopy) return copy(steps[0], title, `${target.name} に戻れなかったため、`);
-    throw new UserError(`${target.name} に戻れなかったため中止しました`);
-  }
+  let reason = blocked(target);
+  if (reason && fallbackToCopy) return copy(steps[0], title, `${reason}、`);
+  if (reason) throw new UserError(`${reason}中止しました`);
   const pb = generalPasteboard();
   const saved = snapshot(pb);
   let mine = -1;
   try {
     for (const step of steps) {
       if (step !== TAB) mine = putSecret(pb, step.value);
-      if (!focus(target)) throw new UserError(`${target.name} に戻れなかったため中止しました`);
+      reason = blocked(target);
+      if (reason) throw new UserError(`${reason}中止しました`);
       if (step === TAB) {
         pressTab();
         continue;
@@ -717,7 +733,8 @@ function type(target, steps) {
   if (steps.some(s => s !== TAB && /[\r\n]/.test(s.value))) throw new UserError('改行を含む値はキー入力できません');
   wakeSystemEvents();
   for (const step of steps) {
-    if (!focus(target)) throw new UserError(`${target.name} に戻れなかったため中止しました`);
+    const reason = blocked(target);
+    if (reason) throw new UserError(`${reason}中止しました`);
     if (step === TAB) {
       pressTab();
     } else {
@@ -865,6 +882,10 @@ function frontmost() {
 
 function activate(pid) {
   try { systemEvents().processes.whose({unixId: pid})[0].frontmost = true; } catch (e) {}
+}
+
+function modifierFlags() {
+  return Number($.NSEvent.modifierFlags);
 }
 
 function runTrigger(name, argument) {
