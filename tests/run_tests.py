@@ -65,6 +65,16 @@ def harness_tests(work):
     report('no choice files left behind', not leftovers, leftovers)
 
 
+def native_tests(work):
+    """The real frontmost app check, which harness.js replaces. It only reads."""
+    script = os.path.join(work, 'native-run.js')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write(open(SRC, encoding='utf-8').read() + '\nrun = () => JSON.stringify(frontmost());\n')
+    out, err = osa(script, [], env_for(work))
+    front = json.loads(out) if out.startswith('{') else {}
+    report('native frontmost app', front.get('pid', 0) > 0 and front.get('name') and isinstance(front.get('bundle'), str), out[:200] + err[:400])
+
+
 def cli_tests(work):
     """Real entry points through osascript (paths that do not touch the clipboard or keystrokes)."""
     env = env_for(work)
@@ -101,7 +111,7 @@ def cli_tests(work):
 
 
 def main():
-    for suite in (harness_tests, cli_tests):
+    for suite in (harness_tests, native_tests, cli_tests):
         with tempfile.TemporaryDirectory(prefix='onepp-test-') as work:
             suite(work)
     print('FAILED: %d' % failures if failures else 'all passed')

@@ -18,6 +18,7 @@ const MAX_RECENT = 10;
 const CHOICE_WAIT = 60;
 const HUD_TEXT_WIDTH = 440;
 const STATUS_WINDOW_LEVEL = 25;
+const FOCUS_TRIES = 40;
 // additional_information is the username for these categories; for notes it can be note text.
 const INFO_CATEGORIES = ['LOGIN', 'SERVER', 'DATABASE', 'EMAIL_ACCOUNT', 'API_CREDENTIAL'];
 const PURPOSE_LABELS = {USERNAME: 'ユーザー名', PASSWORD: 'パスワード', NOTES: 'メモ'};
@@ -83,7 +84,7 @@ function opPath() {
   return found;
 }
 
-function op(args, raw) {
+function op(args, raw, meanwhile) {
   const task = $.NSTask.alloc.init;
   const out = $.NSPipe.pipe;
   const err = $.NSPipe.pipe;
@@ -93,6 +94,9 @@ function op(args, raw) {
   task.setStandardOutput(out);
   task.setStandardError(err);
   if (!task.launchAndReturnError(null)) throw new UserError('op を起動できませんでした');
+  if (meanwhile) {
+    try { meanwhile(); } catch (e) {}
+  }
   const stdout = out.fileHandleForReading.readDataToEndOfFile;
   const stderr = err.fileHandleForReading.readDataToEndOfFile;
   task.waitUntilExit;
@@ -112,9 +116,9 @@ function opError(stderr) {
   return `1Password: ${lines.pop() || 'op がエラーで終了しました'}`;
 }
 
-function getItem(ref, reveal) {
+function getItem(ref, reveal, meanwhile) {
   const [account, vault, id] = splitRef(ref);
-  return op(['item', 'get', id, '--vault', vault, '--account', account].concat(reveal ? ['--reveal'] : []));
+  return op(['item', 'get', id, '--vault', vault, '--account', account].concat(reveal ? ['--reveal'] : []), false, meanwhile);
 }
 
 function splitRef(ref) {
@@ -567,18 +571,23 @@ function action(ref) {
   let item = null;
   const get = spec => {
     if (spec === 'link') return privateLink(ref);
-    item = item || getItem(ref, true);
+    item = item || getItem(ref, true, target && wakeSystemEvents);
     return pick(item, spec, ref, VERBS[act]);
   };
   const steps = act.startsWith('combo') ? [get('username'), TAB, get('password')] : [get(field)];
   if (steps.includes(null)) return '';
   const title = (item && item.title) || conf('pp_title', '');
+  const done = () => {
+    if (hudSeconds() > 0) spawnSelf(['done', DONE[act], title, steps.filter(s => s !== TAB).map(s => s.label).join(' ⇥ '), String(target.pid)]);
+  };
   let message = '';
-  if (act === 'copy') message = copy(steps[0], title, '');
-  else if (act === 'paste' || act === 'combo') message = paste(target, steps, title, act === 'paste');
-  else type(target, steps);
-  if (!message && hudSeconds() > 0) {
-    spawnSelf(['done', DONE[act], title, steps.filter(s => s !== TAB).map(s => s.label).join(' ⇥ '), String(target.pid)]);
+  if (act === 'copy') {
+    message = copy(steps[0], title, '');
+  } else if (act === 'paste' || act === 'combo') {
+    message = paste(target, steps, title, act === 'paste', done);
+  } else {
+    type(target, steps);
+    done();
   }
   touchRecent(ref);
   if (isStale(loadItems())) spawnSelf(['refresh', '--if-authorized']);
@@ -586,26 +595,33 @@ function action(ref) {
 }
 
 function waitForTarget() {
-  for (let n = 0; n < 20; n++) {
+  for (let n = 0; n < FOCUS_TRIES; n++) {
     const p = frontmost();
     if (p && !String(p.bundle).startsWith(ALFRED_ID)) return p;
-    delay(0.05);
+    pump(0.05);
   }
   throw new UserError('貼り付け先のアプリを特定できませんでした');
 }
 
 // The Touch ID prompt can take focus; never paste or type into a different app than the one we started from.
 function focus(target) {
-  for (let n = 0; n < 20; n++) {
+  for (let n = 0; n < FOCUS_TRIES; n++) {
+    pump(n ? 0.05 : 0.01);
     const p = frontmost();
     if (p && p.pid === target.pid) return true;
-    if (n % 10 === 0) activate(target.pid);
-    delay(0.05);
+    if (n % 20 === 0) activate(target.pid);
   }
   return false;
 }
 
-function paste(target, steps, title, fallbackToCopy) {
+// Its slow start must not fall between a focus check and a keystroke; while op runs it costs nothing.
+// quitDelay() has to come from System Events itself, while JXA answers name() without starting it.
+function wakeSystemEvents() {
+  systemEvents().quitDelay();
+}
+
+function paste(target, steps, title, fallbackToCopy, done) {
+  wakeSystemEvents();
   if (!focus(target)) {
     if (fallbackToCopy) return copy(steps[0], title, `${target.name} に戻れなかったため、`);
     throw new UserError(`${target.name} に戻れなかったため中止しました`);
@@ -622,6 +638,7 @@ function paste(target, steps, title, fallbackToCopy) {
         continue;
       }
       systemEvents().keystroke('v', {using: 'command down'});
+      if (step === steps[steps.length - 1]) done();
       delay(restoreDelay());
     }
   } finally {
@@ -632,6 +649,7 @@ function paste(target, steps, title, fallbackToCopy) {
 
 function type(target, steps) {
   if (steps.some(s => s !== TAB && /[\r\n]/.test(s.value))) throw new UserError('改行を含む値はキー入力できません');
+  wakeSystemEvents();
   for (const step of steps) {
     if (!focus(target)) throw new UserError(`${target.name} に戻れなかったため中止しました`);
     if (step === TAB) {
@@ -772,13 +790,11 @@ function systemEvents() {
   return SE || (SE = Application('System Events'));
 }
 
+// NSWorkspace notices an app switch only while the run loop turns: pump() before asking again.
 function frontmost() {
-  try {
-    const p = systemEvents().processes.whose({frontmost: true})[0];
-    return {pid: p.unixId(), bundle: p.bundleIdentifier() || '', name: p.name()};
-  } catch (e) {
-    return null;
-  }
+  const app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+  if (app.isNil()) return null;
+  return {pid: Number(app.processIdentifier), bundle: app.bundleIdentifier.js || '', name: app.localizedName.js || ''};
 }
 
 function activate(pid) {
